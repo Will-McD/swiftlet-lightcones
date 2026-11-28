@@ -81,7 +81,7 @@ def test_comoving_drops_the_expansion_factor(catalogue):
     assert soap_reader.comoving(data["SO/200_crit/TotalMass"]) is data["SO/200_crit/TotalMass"]
 
 
-def test_readers_give_the_same_rows(catalogue):
+def test_readers_give_the_same_rows(catalogue, monkeypatch):
     """
     A range of rows, the catalogue in chunks and the selected rows are the same values, with the same units.
     """
@@ -113,8 +113,13 @@ def test_readers_give_the_same_rows(catalogue):
     with pytest.raises(ValueError, match="at least 1"):
         next(soap_reader.read_soap_in_chunks(filename, names, 0))
 
-    # the units are those lightcone_io reads the catalogue with
+    # the units are the same as those lightcone_io reads the catalogue with.
+    # SOAPCatalogue builds them with virgodc, whose float() of one-element array attributes numpy >= 2.4 refuses
+    # (virgodc <= 1.0.5): patched for this comparison
+
     hc = pytest.importorskip("lightcone_io.halo_catalogue")
+    virgo_swift = pytest.importorskip("virgo.formats.swift")
+    monkeypatch.setattr(virgo_swift, "float", lambda value: float(np.asarray(value).reshape(-1)[0]), raising=False)
     soap_format = filename.replace(f"{SNAP_NR:04d}", "{snap_nr:04d}")
     theirs = hc.SOAPCatalogue(soap_format, SNAP_NR, SNAP_NR).read(SNAP_NR, ["InputHalos/HaloCentre"])
 

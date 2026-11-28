@@ -84,8 +84,9 @@ healpy's transforms are limited with ``threadpoolctl``, if it is installed. With
 MPI
 ---
 
-MPI needs mpi4py and an MPI-enabled build of h5py (see :doc:`../installation`). The lightcone methods that read and
-place particles or haloes take an MPI communicator:
+MPI needs the ``mpi`` extra  (``pip install -e ".[mpi]"``), mpi4py, virgodc and an MPI-enabled build of h5py to
+write files in parallel (see :ref:`mpi-support`). The lightcone methods that read and place particles or haloes take an 
+MPI communicator:
 
 .. list-table::
    :header-rows: 1

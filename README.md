@@ -28,11 +28,14 @@ Or, into an environment you already have:
 
 ```bash
 cd ExtraSWIFTLightcones
-pip install -e ".[all]"      # the package and the requirements of the examples and tests
+pip install -e ".[mpi, all]" # the package with MPI and the requirements of the examples and tests
 swiftlet-configure           # downloads the FLAMINGO shell redshift files and sets the environment variables
 ```
 
-On COSMA, use `venv_scripts/make_cosma_env.sh` instead, which uses COSMA's MPI builds of mpi4py and h5py. See the [installation guide](https://extraswiftlightcones.readthedocs.io/en/latest/installation.html) for MPI support, the number of threads and the optional data files.
+MPI is optional: leave out `mpi` to build lightcones in serial only. On COSMA, use `venv_scripts/make_cosma_env.sh`
+instead, which uses COSMA's MPI builds of mpi4py and h5py. See the 
+[installation guide](https://extraswiftlightcones.readthedocs.io/en/latest/installation.html) for MPI support, the 
+number of threads and the optional data files.
 
 
 ## Quick example
@@ -125,7 +128,8 @@ All use of AI was supervised and any contribution to this module was first vette
 
 </summary>
 
-GNU General Public License v3, see [LICENSE](./LICENSE).
+SWIFTLET is free software, you can redistribute and/or modify it under the terms of the GNU General Public License as 
+published by the Free Software Foundation, version 3 or later of the License, see [LICENSE](./LICENSE).
 
 </details>
 

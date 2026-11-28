@@ -1,6 +1,11 @@
 #!/bin/env python
 
-"""Mask selection of haloes for a given radius and mass range."""
+"""
+Mask selection of haloes for a given radius and mass range.
+
+This module runs with MPI only and needs both mpi4py and virgodc which are optionally installed
+(pip install "swiftlet-lightcones[mpi]").
+"""
 
 import os
 import numpy as np
@@ -12,12 +17,12 @@ from lightcone_io.units import units_from_attributes
 from .simulation_suites import OUTPUT_LIST_NAME, output_redshifts
 from .flamingo_lightcones import flamingo_shell_redshift_file, flamingo_simulation_directory
 from .snapshot_redshifts import snapshots_in_range
-import virgo.mpi.parallel_hdf5 as phdf5
-import virgo.mpi.parallel_sort as psort
+from .mpi_support import import_mpi, import_virgo_mpi
 import datetime as dt
 from contextlib import ExitStack
 
-from mpi4py import MPI
+MPI = import_mpi()
+phdf5, psort = import_virgo_mpi()
 
 comm = MPI.COMM_WORLD
 comm_rank = comm.Get_rank()

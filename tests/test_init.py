@@ -7,9 +7,11 @@ module doesn't import the modules that need MPI.
 import importlib
 import importlib.util
 import subprocess
+import os
 import sys
 import pytest
 import swiftlet as esl
+from swiftlet import mpi_support
 
 
 def test_import_does_not_load_submodules():
@@ -17,6 +19,29 @@ def test_import_does_not_load_submodules():
     code = "import sys, swiftlet; print(sorted(m for m in sys.modules if m.startswith('swiftlet.')))"
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
     assert out.strip() == "[]"
+
+
+def test_serial_use_does_not_import_mpi():
+    # In a new interpreter, outside any MPI launcher test that the modules that build lightcones do not import mpi4py
+    # or virgo
+    code = (
+        "import sys, swiftlet.snapshot_lightcone, swiftlet.soap_reader, swiftlet.repeat_check, "
+        "swiftlet.hdf5stream_reader, swiftlet.mpi_support as m; "
+        "print(m.world_comm(), m.world_rank(), sorted(n for n in ('mpi4py', 'virgo') if n in sys.modules))"
+    )
+    env = {k: v for k, v in os.environ.items() if k not in mpi_support.MPI_LAUNCHER_VARIABLES}
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, env=env).stdout
+    assert out.strip() == "None 0 []"
+
+
+def test_missing_mpi_names_the_extra(monkeypatch):
+    # with mpi4py and virgo not importable.
+    for name in ("mpi4py", "mpi4py.MPI", "virgo", "virgo.mpi", "virgo.mpi.parallel_hdf5", "virgo.mpi.parallel_sort"):
+        monkeypatch.setitem(sys.modules, name, None)
+    with pytest.raises(ImportError, match=r"swiftlet-lightcones\[mpi\]"):
+        mpi_support.import_mpi()
+    with pytest.raises(ImportError, match=r"swiftlet-lightcones\[mpi\]"):
+        mpi_support.import_virgo_mpi()
 
 
 # modules that need mpi4py and virgodc to import

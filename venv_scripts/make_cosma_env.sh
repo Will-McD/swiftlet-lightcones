@@ -36,9 +36,9 @@ source "${venv_name}/bin/activate"
 pip install ${WHEEL_DIR}/mpi4py-3.1.6-cp312-cp312-linux_x86_64.whl
 pip install ${WHEEL_DIR}/h5py-3.11.0-cp312-cp312-linux_x86_64.whl
 
-# Install SWIFTLET in editable mode, with the dependencies of the examples and tests.
-# This also installs lightcone_io and the other dependencies listed in pyproject.toml.
-pip install -e "${repo_dir}[all]"
+# Install SWIFTLET in editable mode, with MPI support (virgodc, and mpi4py, which is already
+# installed from COSMA's wheel above) and the dependencies of the examples and tests listed in pyproject.toml.
+pip install -e "${repo_dir}[mpi,all]"
 
 # Download the FLAMINGO lightcone shell redshift files into the venv,
 # and export their paths when it is activated

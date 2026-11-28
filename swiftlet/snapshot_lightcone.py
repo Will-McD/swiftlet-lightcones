@@ -27,19 +27,17 @@ import os
 import unyt
 import h5py
 import healpy as hp
-from mpi4py import MPI
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import NamedTuple  # from collections import namedtuple
 from scipy.interpolate import CubicSpline
 from scipy.optimize import brentq
-import virgo.mpi.parallel_hdf5 as phdf5
-import virgo.mpi.parallel_sort as psort
 from lightcone_io.particle_reader import merge_cells
 from . import snapshot_orientation as box_structure
 from . import snapshot_units as sw_units
 from . import hdf5stream_reader
+from . import mpi_support
 from .simulation_suites import Simulation
 from .snapshot_cosmology import SnapshotCosmology, as_astropy_cosmology
 from .soap_reader import soap_catalogue_length, read_soap_rows, read_soap_in_chunks, soap_unit_attributes  # noqa: F401
@@ -1088,7 +1086,7 @@ class SnapshotLightcone:
         )
 
         # once, from MPI rank 0, as every rank makes its own lightcone
-        if MPI.COMM_WORLD.Get_rank() == 0:
+        if mpi_support.world_rank() == 0:
             self._log(self.__summary(), level=1)
 
     def __summary(self):
@@ -1571,7 +1569,7 @@ class SnapshotLightcone:
             raise ValueError(f"{label}, {data_type}: {error}") from None
 
         # if missing / filling gaps then give warning
-        if coverage.missing and MPI.COMM_WORLD.Get_rank() == 0:
+        if coverage.missing and mpi_support.world_rank() == 0:
             # snapshots filling the gaps
             filled = "; ".join(
                 f"snapshot {n} by {' and '.join(str(m) for m in by)}" for n, by in coverage.filled_by.items()
@@ -1703,7 +1701,7 @@ class SnapshotLightcone:
             lo, hi = max(lo, shell_z[0]), min(hi, shell_z[1])
             if int(n) not in used and hi > lo:
                 unfilled.append(f"{lo:.4g} < z < {hi:.4g} (snapshot {int(n)})")
-        if unfilled and MPI.COMM_WORLD.Get_rank() == 0:
+        if unfilled and mpi_support.world_rank() == 0:
             label = f"{self.simulation.box_res}/{self.simulation.name}"
             warnings.warn(
                 (
@@ -3015,6 +3013,7 @@ class SnapshotLightcone:
         ndesired = np.full(size, ntot // size, dtype=np.int64)
         ndesired[: ntot % size] += 1
 
+        _, psort = mpi_support.import_virgo_mpi()
         for prop in all_props:
             arr = particle_data[prop]
             units = arr.units
@@ -3623,8 +3622,8 @@ class SnapshotLightcone:
         :type   use_snapshots:              list or numpy.ndarray
         :param  soap_chunk_size:            number of rows of a SOAP catalogue read at a time.
         :type   soap_chunk_size:            int
-        :param  comm:                       MPI communicator. If None, MPI.COMM_WORLD when more than one rank is
-                                            running, otherwise serial
+        :param  comm:                       MPI communicator. If None, MPI.COMM_WORLD when the program runs with
+                                            MPI on more than one rank (mpi_support.world_comm), otherwise serial
         :type   comm:                       mpi4py.MPI.Comm
         :param  redistribute_halos:         If True, with MPI, share the haloes placed evenly between the ranks
         :type   redistribute_halos:         bool
@@ -3642,8 +3641,8 @@ class SnapshotLightcone:
         """
         halo_format = self.simulation.soap_format if halo_format is None else halo_format
 
-        if comm is None and MPI.COMM_WORLD.Get_size() > 1:
-            comm = MPI.COMM_WORLD
+        if comm is None and mpi_support.world_size() > 1:
+            comm = mpi_support.world_comm()
 
         with self._mpi_call(comm):
             return self.__place_halos(
@@ -3708,6 +3707,7 @@ class SnapshotLightcone:
             # share the chunks between the ranks, as the particle files are
             size, rank = comm.Get_size(), comm.Get_rank()  # numb of ranks and local rank
             chunks = self.__halo_read_chunks(shell, soap_chunk_size, nr_chunks_min=size)
+            phdf5, _ = mpi_support.import_virgo_mpi()  # get virgodc parallel hdf5, but safe for no mpi4py installed
             chunks_on_rank = phdf5.assign_files(len(chunks), size)  # local ranks chunks of a tile
             first = (np.cumsum(chunks_on_rank) - chunks_on_rank)[rank]  # first halo on rank
             my_chunks = chunks[first : first + chunks_on_rank[rank]]  # ranks own parts of the lightcone
@@ -3767,6 +3767,7 @@ class SnapshotLightcone:
             ntot = comm.allreduce(len(snap_nr))
             ndesired = np.full(size, ntot // size, dtype=np.int64)
             ndesired[: ntot % size] += 1
+            _, psort = mpi_support.import_virgo_mpi()
             halos = {name: psort.repartition(values, ndesired, comm=comm) for name, values in halos.items()}
             self._log(f"redistributed {ntot} haloes evenly across {size} ranks", level=1)
 

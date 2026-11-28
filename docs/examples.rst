@@ -3,7 +3,8 @@ Examples
 
 The `examples <https://github.com/Will-McD/ExtraSWIFTLightcones/tree/main/examples>`_ directory of the repository holds
 worked examples, most with a job script (``.sh``) to run them on COSMA (see :doc:`user_guide/parallel_and_hpc`).
-Their extra requirements are installed with ``pip install -e ".[examples]"``. Run them from the top directory of the
+Their extra requirements are installed with ``pip install -e ".[examples]"``, and those run with MPI also need MPI
+support, ``pip install -e ".[mpi,examples]"`` (see :ref:`mpi-support`). Run them from the top directory of the
 repository; on another machine, change the paths of the simulations (see :doc:`user_guide/environment_variables`).
 
 The examples below use FLAMINGO's own lightcones, or build new lightcones from snapshots.

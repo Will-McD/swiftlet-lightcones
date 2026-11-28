@@ -54,9 +54,9 @@ jobs:
         sudo apt-get update
         sudo apt-get install -y libopenmpi-dev openmpi-bin
 
-    - name: Install module
+    - name: Install module, with MPI
       run: |
-        pip install -e ".[test]"
+        pip install -e ".[test,mpi]"
 
     - name: Check the package imports
       run: |
@@ -69,3 +69,29 @@ jobs:
         PRTE_MCA_rmaps_default_mapping_policy: ":oversubscribe"   # Open MPI 5 (PRRTE)
       run: |
         pytest -v --run-slow tests/
+
+  # without MPI: install and build lightcones in serial without mpi4py and virgodc installed
+  no-mpi:
+
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0   # full history so setuptools-scm can find version tags
+
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Install module, without MPI
+      run: |
+        python -m pip install --upgrade pip
+        pip install -e ".[test]"
+        # neither must be installed, or this job doesn't test anything
+        ! python -c "import mpi4py"
+        ! python -c "import virgo"
+
+    - name: Test with pytest (the MPI tests are skipped)
+      run: |
+        pytest -v tests/

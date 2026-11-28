@@ -5,10 +5,7 @@ build:
   os: ubuntu-24.04
   tools:
     python: "3.12"
-  apt_packages:
-    # mpi4py, a requirement of SWIFTLET, is built against an MPI library
-    - libopenmpi-dev
-    - openmpi-bin
+
   jobs:
     post_checkout:
       # full history and tags, so setuptools-scm finds the version (Read the Docs clones only the latest commits)
