@@ -34,7 +34,7 @@ being built from. All the information on where to find a simultions snapshots, :
 and the output redshifts is handled by a :class:`Simulation <swiftlet.simulation_suites.Simulation>` object. 
 
 For now, we will not worry about the internal structure of the beam, we will use the default :term:`orientation table` 
-(see:doc:`user_guide/orientation_tables`) and no :term:`orientation lock`, as the beam is not wider than the side length 
+(see :doc:`user_guide/orientation_tables`) and no :term:`orientation lock`, as the beam is not wider than the side length 
 of a snapshot box (see :doc:`user_guide/orientation`). 
 
 For further reading on defining a lightcone see :ref:`Defining a lightcone <define-lightcone>`.
@@ -58,9 +58,10 @@ For further reading on defining a lightcone see :ref:`Defining a lightcone <defi
     )
 
 
-.. Hint::
-    **With the simulation on disk**, e.g. on COSMA, make the :class:`Simulation <swiftlet.simulation_suites.Simulation>`
-    from its directory instead, and everything below is the same:
+.. Note::
+    **If the simulation is stored on disk** you should point the 
+    :class:`Simulation <swiftlet.simulation_suites.Simulation>` to that directory instead of reading the data remotley 
+    with hdfstream:
 
     .. code-block:: python
 

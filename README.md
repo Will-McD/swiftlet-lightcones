@@ -1,14 +1,14 @@
 # SWIFTLET: SWIFT Lightcone Extension Tools
 
 [![Build and test](https://github.com/Will-McD/ExtraSWIFTLightcones/actions/workflows/build_and_test.yml/badge.svg)](https://github.com/Will-McD/ExtraSWIFTLightcones/actions/workflows/build_and_test.yml)
-[![Documentation Status](https://readthedocs.org/projects/extraswiftlightcones/badge/?version=latest)](https://extraswiftlightcones.readthedocs.io/en/latest/)
+[![Documentation Status](https://readthedocs.org/projects/swiftlet-lightcones/badge/?version=latest)](https://swiftlet-lightcones.readthedocs.io/en/latest/)
 [![Version](https://img.shields.io/github/v/release/Will-McD/ExtraSWIFTLightcones?include_prereleases&sort=semver&label=version)](https://github.com/Will-McD/ExtraSWIFTLightcones/releases)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.12-blue)](https://github.com/Will-McD/ExtraSWIFTLightcones/blob/main/.github/workflows/build_and_test.yml)
-[![License](https://img.shields.io/github/license/Will-McD/ExtraSWIFTLightcones)](./LICENSE)
+[![License](https://img.shields.io/github/license/Will-McD/ExtraSWIFTLightcones)](https://github.com/Will-McD/ExtraSWIFTLightcones/blob/main/LICENSE)
 
 SWIFTLET builds custom lightcones from the snapshots and SOAP halo catalogues of [SWIFT](https://swift.strw.leidenuniv.nl/docs/index.html) cosmological simulations.
 
-**📖 Documentation: <https://extraswiftlightcones.readthedocs.io>**
+**📖 Documentation: <https://swiftlet-lightcones.readthedocs.io>**
 
 - **Lightcones from snapshots**: all-sky lightcones or pencil beams of particles, filled from the snapshot closest in redshift at each distance, reading only the SWIFT cells inside the lightcone.
 - **Halo lightcones** from SOAP catalogues, written in the format of LightconeIO's halo lightcones.
@@ -34,9 +34,8 @@ swiftlet-configure           # downloads the FLAMINGO shell redshift files and s
 
 MPI is optional: leave out `mpi` to build lightcones in serial only. On COSMA, use `venv_scripts/make_cosma_env.sh`
 instead, which uses COSMA's MPI builds of mpi4py and h5py. See the 
-[installation guide](https://extraswiftlightcones.readthedocs.io/en/latest/installation.html) for MPI support, the 
-number of threads and the optional data files.
-
+[installation guide](https://swiftlet-lightcones.readthedocs.io/en/latest/installation.html) for MPI support, the number 
+of threads and the optional data files.
 
 ## Quick example
 
@@ -59,19 +58,18 @@ particles = beam.place_snapshot_particles_in_shell(
 gas = particles["PartType0"]  # Coordinates, ExpansionFactors, SnapshotNumber, Masses, Temperatures, ...
 ```
 
-The [quick start](https://extraswiftlightcones.readthedocs.io/en/latest/quickstart.html) continues with halo lightcones and projections.
-
+The [quick start](https://swiftlet-lightcones.readthedocs.io/en/latest/quickstart.html) continues with halo lightcones and projections.
 
 ## Documentation
 
 | | |
 |---|---|
-| [Quick start](https://extraswiftlightcones.readthedocs.io/en/latest/quickstart.html) | build a beam of particles and haloes |
-| [User guide](https://extraswiftlightcones.readthedocs.io/en/latest/user_guide/index.html) | how lightcones are built, tile orientations and locks, repeated structures, simulations and suites, projections |
-| [Examples](https://extraswiftlightcones.readthedocs.io/en/latest/examples.html) | the scripts in [`examples/`](./examples) |
-| [API reference](https://extraswiftlightcones.readthedocs.io/en/latest/api/index.html) | every public class and function |
-| [Tests](https://extraswiftlightcones.readthedocs.io/en/latest/tests/index.html) | what the test suite checks, and the developer tools |
-| [Glossary](https://extraswiftlightcones.readthedocs.io/en/latest/glossary.html) | the terms used in the docs: tiles, layers, cells, shells, close repeats and more |
+| [Quick start](https://swiftlet-lightcones.readthedocs.io/en/latest/quickstart.html) | build a beam of particles and haloes |
+| [User guide](https://swiftlet-lightcones.readthedocs.io/en/latest/user_guide/index.html) | how lightcones are built, tile orientations and locks, repeated structures, simulations and suites, projections |
+| [Examples](https://swiftlet-lightcones.readthedocs.io/en/latest/examples.html) | the scripts in [`examples/`](https://github.com/Will-McD/ExtraSWIFTLightcones/tree/main/examples) |
+| [API reference](https://swiftlet-lightcones.readthedocs.io/en/latest/api/index.html) | every public class and function |
+| [Tests](https://swiftlet-lightcones.readthedocs.io/en/latest/tests/index.html) | what the test suite checks, and the developer tools |
+| [Glossary](https://swiftlet-lightcones.readthedocs.io/en/latest/glossary.html) | the terms used in the docs: tiles, layers, cells, shells, close repeats and more |
 
 <details>
 <summary>
@@ -89,7 +87,9 @@ pip install -e ".[test]"
 python -m pytest tests
 ```
 
-See [Tests](https://extraswiftlightcones.readthedocs.io/en/latest/tests/test_summary.html) for what each test file checks and how to run the MPI tests.
+See [Tests](https://swiftlet-lightcones.readthedocs.io/en/latest/tests/test_summary.html) for what each test file checks 
+and how to run the MPI tests.
+ 
 
 </details>
 
@@ -100,8 +100,9 @@ See [Tests](https://extraswiftlightcones.readthedocs.io/en/latest/tests/test_sum
 
 </summary>
 
-Contributions are welcome as pull requests; please read [CONTRIBUTING.md](./CONTRIBUTING.md) first. The documentation is 
-in [`docs/`](./docs) and is built by Read the Docs from this repository.
+Contributions are welcome as pull requests; please read [CONTRIBUTING.md](https://github.com/Will-McD/ExtraSWIFTLightcones/blob/main/CONTRIBUTING.md) first. The documentation is in 
+[`docs/`](https://github.com/Will-McD/ExtraSWIFTLightcones/tree/main/docs) and is built by Read the Docs from this 
+repository.
 
 </details>
 
@@ -129,7 +130,8 @@ All use of AI was supervised and any contribution to this module was first vette
 </summary>
 
 SWIFTLET is free software, you can redistribute and/or modify it under the terms of the GNU General Public License as 
-published by the Free Software Foundation, version 3 or later of the License, see [LICENSE](./LICENSE).
+published by the Free Software Foundation, version 3 or later of the License, see [LICENSE](https://github.com/Will-McD/ExtraSWIFTLightcones/blob/main/LICENSE).
+
 
 </details>
 

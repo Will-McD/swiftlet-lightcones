@@ -28,7 +28,10 @@ dependencies = [
 license = "GPL-3.0-or-later" 
 license-files = ["LICENSE"]
 classifiers = [
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering :: Astronomy",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
     "Operating System :: OS Independent",
 ]
 
@@ -43,13 +46,14 @@ all = ["swiftlet-lightcones[test,examples]"]
 Homepage = "https://github.com/Will-McD/ExtraSWIFTLightcones"
 Repository = "https://github.com/Will-McD/ExtraSWIFTLightcones.git"
 Issues = "https://github.com/Will-McD/ExtraSWIFTLightcones/issues"
-Documentation = "https://swiftlet-lightcones.readthedocs.io"
+Documentation = "https://extraswiftlightcones.readthedocs.io"
 
 [project.scripts]
 swiftlet-configure = "swiftlet.config:cli_configure"
 
-[tool.setuptools]
-packages = ["swiftlet"]
+[tool.setuptools.packages.find]
+# the package and its data directories (swiftlet.data.*, which have no __init__.py)
+include = ["swiftlet*"]
 
 [tool.setuptools.package-data]
 

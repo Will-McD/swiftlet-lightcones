@@ -8,9 +8,12 @@ import unyt.dimensions as dim
 from .hdf5stream_reader import open_file, read_slices
 
 
-# The units of SOAP properties, adapted from virgo.formats.swift of virgodc (J. Helly,
-# https://github.com/jchelly/VirgoDC, GPLv3), so reading SOAP catalogues doesn't need virgodc, and with it mpi4py.
-# As virgodc, the units are those of SOAP: built on the snapshot's units, with the expansion factor a and h as units.
+# The units of SOAP properties, soap_unit_registry and soap_units_from_attributes, are adapted from virgo.formats.swift
+# of virgodc (J. Helly, https://github.com/jchelly/VirgoDC, GPLv3), so reading SOAP catalogues doesn't need virgodc,
+# and its dependency on mpi4py.
+# virgodc is licensed under the GNU GPL version 3, so these two SOAP functions are GPL-3.0-only, while the rest of
+# SWIFTLET is GPL-3.0-or-later.
+#
 
 
 def _attribute_float(value):
