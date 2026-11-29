@@ -10,8 +10,10 @@ import matplotlib.pyplot as plt
 import hdfstream
 from swiftlet.snapshot_lightcone import SnapshotBeam
 from swiftlet.simulation_suites import Simulation
-from swiftlet.soap_reader import read_soap_selected_rows, comoving
+from swiftlet.soap_reader import read_soap_selected_rows
+from swiftlet.snapshot_units import drop_a_from_comoving_property
 from plot_settings import plot_settings, cmap_MCG
+
 
 # environmental variables for the plots
 # halo mass shown, and the colour map of its log10: one hue, from light (low mass) to dark (high mass)
@@ -45,7 +47,7 @@ def lookup_soap_property(simulation, snap_numbers, soap_index, property_name):
     for snap_nr in np.unique(snap_numbers):
         in_snap = np.flatnonzero(snap_numbers == snap_nr)
         rows, where = np.unique(soap_index[in_snap], return_inverse=True)
-        column = comoving(
+        column = drop_a_from_comoving_property(
             read_soap_selected_rows(simulation.soap_file(snap_nr), [property_name], rows, remote=simulation.remote)[
                 property_name
             ]

@@ -1,12 +1,21 @@
 #!/bin/env python
 """Read SOAP halo catalogues , on disk or remotely with hdfstream."""
 
+import warnings
 from collections.abc import Iterator
 import numpy as np
 import unyt
 import unyt.dimensions as dim
 from .hdf5stream_reader import open_file, read_slices
+from .snapshot_units import drop_a_from_comoving_property
 
+__all__ = [
+    "read_soap_rows",
+    "read_soap_in_chunks",
+    "read_soap_selected_rows",
+    "select_soap_rows",
+    "soap_catalogue_length",
+]
 
 # The units of SOAP properties, soap_unit_registry and soap_units_from_attributes, are adapted from virgo.formats.swift
 # of virgodc (J. Helly, https://github.com/jchelly/VirgoDC, GPLv3), so reading SOAP catalogues doesn't need virgodc,
@@ -155,24 +164,6 @@ def _soap_datasets(infile, property_names):
         raise ValueError(f"{getattr(infile, 'filename', infile)}: {property_names} have different numbers of rows")
 
     return registry, datasets, units, nr_rows.pop()
-
-
-def comoving(arr):
-    """
-    Remove scale factor 'a' from comoving properties unit expression.
-
-    Drop the expansion factor 'a' from the units of a SOAP property without changing its values, e.g. lengths in
-    a*snap_length become comoving snap_length. Properties without a in their units are returned as they are.
-
-    :param  arr:    property read from a SOAP catalogue
-    :type   arr:    unyt.array.unyt_array
-    """
-    expr = arr.units.expr
-    a_symbols = [symbol for symbol in expr.free_symbols if str(symbol) == "a"]
-    if not a_symbols:
-        return arr
-    apply_units = unyt.Unit(expr.subs(a_symbols[0], 1), registry=arr.units.registry)
-    return unyt.unyt_array(arr.value, apply_units)
 
 
 def soap_catalogue_length(filename, property_name="InputHalos/HaloCatalogueIndex", remote=None):
@@ -343,7 +334,7 @@ def select_soap_rows(filename, select_name, select, property_names, chunk_size=2
     """
     # build list of row starting points to slice catalogue with.
     rows = [
-        start + np.flatnonzero(select(comoving(chunk[select_name])))
+        start + np.flatnonzero(select(drop_a_from_comoving_property(chunk[select_name])))
         for start, chunk in read_soap_in_chunks(filename, [select_name], chunk_size, remote=remote)
     ]
 
@@ -351,7 +342,7 @@ def select_soap_rows(filename, select_name, select, property_names, chunk_size=2
     found = read_soap_selected_rows(filename, list(dict.fromkeys([select_name, *property_names])), rows, remote=remote)
 
     if units is not None:
-        found = {name: comoving(values).to_value(units[name]) for name, values in found.items()}
+        found = {name: drop_a_from_comoving_property(values).to_value(units[name]) for name, values in found.items()}
 
     found["row"] = rows
 

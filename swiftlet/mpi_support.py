@@ -11,6 +11,9 @@ runs with MPI or was started by an MPI launcher (mpiexec, mpirun or srun).
 import os
 import sys
 
+# no public names: what is here is used by the rest of the package
+__all__ = []
+
 # message to users when they want MPI support or try to use MPI methods without it being installed.
 MPI_INSTALL_HINT = (
     'MPI support needs mpi4py and virgodc: install them with pip install "swiftlet-lightcones[mpi]" (or, from the '

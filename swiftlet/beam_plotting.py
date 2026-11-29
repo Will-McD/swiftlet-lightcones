@@ -16,9 +16,10 @@ import matplotlib.patheffects as path_effects
 from matplotlib.patches import Polygon
 from .snapshot_cosmology import as_astropy_cosmology
 
+__all__ = ["BeamPlot", "plot_beam_on_sky", "sky_coordinates", "beam_sky_outline", "square_beam_sky_outline"]
+
+
 # simple rounding functions
-
-
 def round_down_10(x):
     """
     Round down to the nearest multiple of 10.

@@ -35,26 +35,8 @@ autodoc_member_order = "bysource" # keep functions in the order they appear in t
 autosummary_generate = True
 templates_path = ["_templates"]
 
-# functions and classes left out of the API docs, by their full name
-autosummary_context = {
-    "hidden": [
-        "swiftlet.snapshot_lightcone.separator_str",
-        "swiftlet.snapshot_lightcone.message",
-        "swiftlet.snapshot_lightcone.rank_message",
-        "swiftlet.snapshot_lightcone.print_coord_ranges",
-        "swiftlet.snapshot_lightcone.HaloCatalogueSpec",
-        "swiftlet.snapshot_lightcone.HaloReadPiece",
-        "swiftlet.snapshot_lightcone.SnapshotReadRecord",
-        "swiftlet.lightcone_projections.check_ptype",
-        "swiftlet.snapshot_redshifts.SnapshotCoverage",
-        "swiftlet.mask_haloes.message",
-        "swiftlet.mask_haloes.rank_message",
-        "swiftlet.mask_haloes.get_num",
-        "swiftlet.mask_haloes.attr_scalar",
-        "swiftlet.mask_haloes.native_endian",
-        "swiftlet.soap_reader.comoving"
-    ]
-}
+# each module page lists only the names in the module's __all__, its public API
+autosummary_ignore_module_all = False
 
 # show each class's __init__ docstring (its parameters) on the class page, after the class docstring
 autoclass_content = "both"

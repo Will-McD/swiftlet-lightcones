@@ -60,7 +60,7 @@ Lightcones from snapshots
      - builds beams of gas particles from the snapshots of FLAMINGO L1_m10 and COLIBRE L400_m7, and projects a slice
        through them (see :doc:`../user_guide/projections`)
 
-   * - ``snapshot_beam_zoom_on_haloes.py`` / ``.sh``
+   * - ``snapshot_beam_zoom_on_halos.py`` / ``.sh``
      - zooms in on haloes within :class:`SnapshotBeam <swiftlet.snapshot_lightcone.SnapshotBeam>` and 
        :class:`SnapshotSquareBeam <swiftlet.snapshot_lightcone.SnapshotSquareBeam>` (see :ref:`square-beams`) lightcones
 

@@ -42,8 +42,7 @@ source "${venv_name}/bin/activate"
 python -m pip install --upgrade pip
 
 
-
-# install ExtraSWIFTLightcones in editable mode, with MPI support and the dependencies of the examples and tests
+# install in editable mode, with MPI support and the dependencies of the examples and tests
 pip install -e "${repo_dir}[mpi,all]"
 
 # mpi4py from PyPI needs an MPI library at run time: if the system has none, install MPICH into the environment

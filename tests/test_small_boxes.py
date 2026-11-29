@@ -77,17 +77,17 @@ def test_small_box_lattice_placed_once(small_boxes, box, orientation_lock, beam_
     expected = lattice.lattice_in_shell(*r_range, beam_vector, ang_radius_deg, boxsize=boxsize, spacing=spacing)
 
     placed = {}
-    for kind in ["particles", "haloes"]:
+    for kind in ["particles", "halos"]:
         lightcone = lattice.new_lightcone(simulation, beam_vector, orientation_lock, ang_radius_deg=ang_radius_deg)
-        placed[kind] = lattice.place_lattice(lightcone, redshift_range, kind, halo_format)        
+        placed[kind] = lattice.place_lattice(lightcone, redshift_range, kind, halo_format)
         missing, extra = lattice.lattice_check(placed[kind][2], expected, boxsize=boxsize, spacing=spacing)
-        assert len(missing) == 0 and len(extra) == 0, (
-            f"{label} {kind}: {len(missing)} lattice points missing, {len(extra)} repeated or off the lattice"
-        )
+        assert (
+            len(missing) == 0 and len(extra) == 0
+        ), f"{label} {kind}: {len(missing)} lattice points missing, {len(extra)} repeated or off the lattice"
 
-    particles, haloes = placed["particles"], placed["haloes"]
-    assert np.array_equal(particles[0], haloes[0]) and np.array_equal(particles[1], haloes[1])
-    np.testing.assert_allclose(particles[2], haloes[2], atol=1e-6)
+    particles, halos = placed["particles"], placed["halos"]
+    assert np.array_equal(particles[0], halos[0]) and np.array_equal(particles[1], halos[1])
+    np.testing.assert_allclose(particles[2], halos[2], atol=1e-6)
 
     # the shell reaches more than two box lengths out, from more than one snapshot, and some snapshots fill tiles
     # one behind another along the line of sight

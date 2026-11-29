@@ -41,11 +41,32 @@ from . import mpi_support
 from .simulation_suites import Simulation
 from .snapshot_cosmology import SnapshotCosmology, as_astropy_cosmology
 from .soap_reader import soap_catalogue_length, read_soap_rows, read_soap_in_chunks, soap_unit_attributes  # noqa: F401
-from .soap_reader import comoving as soap_comoving
 from . import snapshot_redshifts
 import datetime as dt
 import warnings
 
+
+__all__ = [
+    "SnapshotLightcone",
+    "SnapshotBeam",
+    "SnapshotSquareBeam",
+    "SnapshotAllSky",
+    "LightconeOutput",
+    "ShellRead",
+    "HaloShellRead",
+    "FilePlan",
+    "TileUse",
+    "SnapshotReadRecord",
+    "HaloCatalogueSpec",
+    "write_lightcone_metadata",
+    "read_lightcone_metadata",
+    "write_halo_lightcone_file",
+    "LIGHTCONE_METADATA_NAMES",
+    "SnapshotGapWarning",
+    "ORIENTATION_LOCK_OPTIONS",
+    "MAX_BEAM_ANG_RADIUS_DEG",
+    "MAX_SQUARE_BEAM_SIDE_DEG",
+]
 
 try:
     from numba import njit, prange
@@ -741,7 +762,7 @@ def read_lightcone_metadata(hdf5_object):
 
 
 def write_halo_lightcone_file(
-    filename, haloes, soap_filename, properties, metadata, nside=16, order="nest", remote=None
+    filename, halos, soap_filename, properties, metadata, nside=16, order="nest", remote=None
 ):
     """
     Write the halo lightcone data to a .hdf5 file.
@@ -751,9 +772,9 @@ def write_halo_lightcone_file(
 
     :param  filename:       path of the HDF5 file to write, e.g. lightcone_haloes_0127.hdf5
     :type   filename:       str
-    :param  haloes:         haloes placed by :func:`swiftlet.snapshot_lightcone.SnapshotLightcone.place_halos_in_shell`,
+    :param  halos:         haloes placed by :func:`swiftlet.snapshot_lightcone.SnapshotLightcone.place_halos_in_shell`,
                             all of them on this rank
-    :type   haloes:         dict
+    :type   halos:         dict
     :param  soap_filename:  SOAP catalogue of the haloes' snapshot, for the unit attributes and the Cosmology and
                             Units groups
     :type   soap_filename:  str
@@ -772,8 +793,8 @@ def write_halo_lightcone_file(
     :type   remote:         hdfstream.RemoteDirectory
     """
     # remove units and convert to regular numpy arrays.
-    centre = haloes["Lightcone/HaloCentre"].to_value("Mpc")
-    expansion_factor = haloes["Lightcone/ExpansionFactor"].value
+    centre = halos["Lightcone/HaloCentre"].to_value("Mpc")
+    expansion_factor = halos["Lightcone/ExpansionFactor"].value
 
     # find pixels that each halo is found in low nside map
     pixel = (
@@ -814,7 +835,7 @@ def write_halo_lightcone_file(
 
         # the halo centres in the units of SOAP's InputHalos/HaloCentre (comoving), with its attributes
         centre_attrs = soap_unit_attributes(soap, "InputHalos/HaloCentre")
-        centre_units = soap_comoving(
+        centre_units = sw_units.drop_a_from_comoving_property(
             read_soap_rows(soap_filename, ["InputHalos/HaloCentre"], 0, 0, remote=remote)["InputHalos/HaloCentre"]
         ).units
 
@@ -835,19 +856,19 @@ def write_halo_lightcone_file(
         )
         write(
             "Lightcone/SnapshotNumber",
-            haloes["Lightcone/SnapshotNumber"].value.astype(np.int64),
+            halos["Lightcone/SnapshotNumber"].value.astype(np.int64),
             dimensionless,
             "Snapshot the halo was placed from",
         )
         write(
             "InputHalos/SOAPIndex",
-            haloes["InputHalos/SOAPIndex"].value.astype(np.int64),
+            halos["InputHalos/SOAPIndex"].value.astype(np.int64),
             dimensionless,
             "Index of the halo in the input SOAP catalogue",
         )
         write(
             "InputHalos/HaloCatalogueIndex",
-            haloes["InputHalos/HaloCatalogueIndex"].value.astype(np.int64),
+            halos["InputHalos/HaloCatalogueIndex"].value.astype(np.int64),
             soap_unit_attributes(soap, "InputHalos/HaloCatalogueIndex"),
             "Index of the halo in the input halo catalogue",
         )
@@ -1363,8 +1384,7 @@ class SnapshotLightcone:
         values = unyt.unyt_array(values, units)
 
         # remote scale factor symbol from units
-        if "a*" in str(units) or "*a" in str(units):
-            values = sw_units.drop_a_from_comoving_property(values)
+        values = sw_units.drop_a_from_comoving_property(values)
 
         return values
 
@@ -1757,7 +1777,7 @@ class SnapshotLightcone:
         :type   snapshot_number:    int
         :param  snap_shell_z_range: redshift range of the shell populated by the snapshot [z_min, z_max]
         :type   snap_shell_z_range: tuple
-        :param  target:               what is added, e.g. "particles" or "haloes"
+        :param  target:               what is added, e.g. "particles" or "halos"
         :type   target:               str
         """
         if self.verbose < 2:
@@ -3411,7 +3431,7 @@ class SnapshotLightcone:
                 # the snapshot only touches the shell
                 continue
 
-            self.__log_snapshot_shell(snap_nr, snap_shell_z_range, "haloes")  # update printout on snapshots being read
+            self.__log_snapshot_shell(snap_nr, snap_shell_z_range, "halos")  # update printout on snapshots being read
 
             filename = halo_format.format(snap_nr=snap_nr)
 

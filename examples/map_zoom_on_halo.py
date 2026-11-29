@@ -226,7 +226,7 @@ def no_frac_latex(unit_obj):
     return one_line_str
 
 
-def find_haloes_in_shell(
+def find_halos_in_shell(
     halo_format,
     soap_format,
     shell_redshift_range,
@@ -309,20 +309,20 @@ def find_haloes_in_shell(
             for name in extra_properties
             if name in halo_file._file or (halo_file._soap_file is not None and name in halo_file._soap_file)
         ]
-        haloes = halo_file.read_halos_in_radius(centre_vector, radius, base_properties + available)
+        halos = halo_file.read_halos_in_radius(centre_vector, radius, base_properties + available)
         # read_halos_in_radius returns every halo in the index pixels it reads, so also cut on the angle
-        redshift = haloes["Lightcone/Redshift"].value
-        position = haloes["Lightcone/HaloCentre"].to_value("Mpc")
+        redshift = halos["Lightcone/Redshift"].value
+        position = halos["Lightcone/HaloCentre"].to_value("Mpc")
         cos_offset = position @ centre_vector / np.linalg.norm(position, axis=1)
         keep = (
             (redshift > z_min)
             & (redshift <= z_max)
-            & (haloes["SO/200_crit/TotalMass"] >= min_mass)
+            & (halos["SO/200_crit/TotalMass"] >= min_mass)
             & (cos_offset >= np.cos(radius))
         )
-        haloes = {name: values[keep] for name, values in haloes.items()}
-        haloes["SnapshotNumber"] = np.full(np.count_nonzero(keep), snap_nr)
-        found.append(haloes)
+        halos = {name: values[keep] for name, values in halos.items()}
+        halos["SnapshotNumber"] = np.full(np.count_nonzero(keep), snap_nr)
+        found.append(halos)
         print(f"\tsnapshot {snap_nr}: {np.count_nonzero(keep)} haloes in the shell within the search radius")
 
     if not found:
@@ -330,7 +330,7 @@ def find_haloes_in_shell(
 
     def joined(name, units=None):
         # one array of a property from every file, in the given units
-        return np.concatenate([np.asarray(haloes[name].to_value(units) if units else haloes[name]) for haloes in found])
+        return np.concatenate([np.asarray(halos[name].to_value(units) if units else halos[name]) for halos in found])
 
     centre = joined("Lightcone/HaloCentre", "Mpc")
     result = {
@@ -341,7 +341,7 @@ def find_haloes_in_shell(
         "SnapshotNumber": joined("SnapshotNumber"),
     }
     for name in extra_properties:
-        if all(name in haloes for haloes in found):
+        if all(name in halos for halos in found):
             # masses in Msun, anything else as stored
             is_mass = found[0][name].units.dimensions == unyt.dimensions.mass
             result[name] = joined(name, "Msun" if is_mass else None)
@@ -732,7 +732,7 @@ if __name__ == "__main__":
         )
     )
 
-    candidates = find_haloes_in_shell(
+    candidates = find_halos_in_shell(
         halo_format,
         soap_format,
         shell_redshift_range,

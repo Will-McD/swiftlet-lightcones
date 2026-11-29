@@ -55,8 +55,8 @@ def main(args):
             orientation_lock=args["orientation_lock"],
         )
 
-    if args.get("haloes"):
-        place_haloes(args, simulation, lightcone, comm, run_dir)
+    if args.get("halos"):
+        place_halos(args, simulation, lightcone, comm, run_dir)
         patch.undo()
         return
 
@@ -103,14 +103,14 @@ def cap_entry(shell, requests):
     return {"max_requests_in_flight": shell.max_requests_in_flight, "particle_requests": requests}
 
 
-def place_haloes(args, simulation, lightcone, comm, run_dir):
-    """Place the haloes on every rank and write what each read, and every rank's haloes, from rank 0."""
+def place_halos(args, simulation, lightcone, comm, run_dir):
+    """Place the halos on every rank and write what each read, and every rank's halos, from rank 0."""
     halo_format = placement.soap_format(run_dir)
 
     if args["remote"]:
         halo_format = os.path.relpath(halo_format, run_dir)
 
-    haloes = lightcone.place_halos_in_shell(
+    halos = lightcone.place_halos_in_shell(
         tuple(args["redshift_range"]),
         soap_chunk_size=args.get("soap_chunk_size"),
         comm=comm,
@@ -125,10 +125,10 @@ def place_haloes(args, simulation, lightcone, comm, run_dir):
     entry = cap_entry(lightcone.last_shell, requests)
     entries = comm.gather(entry, root=0)
     columns = {
-        "SnapshotNumber": haloes["Lightcone/SnapshotNumber"].value.astype(int),
-        "HaloCatalogueIndex": haloes["InputHalos/HaloCatalogueIndex"].value.astype(int),
-        "SOAPIndex": haloes["InputHalos/SOAPIndex"].value.astype(int),
-        "HaloCentre": haloes["Lightcone/HaloCentre"].to_value("Mpc"),
+        "SnapshotNumber": halos["Lightcone/SnapshotNumber"].value.astype(int),
+        "HaloCatalogueIndex": halos["InputHalos/HaloCatalogueIndex"].value.astype(int),
+        "SOAPIndex": halos["InputHalos/SOAPIndex"].value.astype(int),
+        "HaloCentre": halos["Lightcone/HaloCentre"].to_value("Mpc"),
     }
 
     gathered = {name: comm.gather(values, root=0) for name, values in columns.items()}

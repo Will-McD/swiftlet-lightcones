@@ -27,6 +27,8 @@ from contextlib import contextmanager, nullcontext
 import h5py
 import numpy as np
 
+__all__ = ["open_file", "read_slices", "read_text", "RequestCap"]
+
 
 def open_file(path, remote=None):
     """
@@ -189,11 +191,6 @@ def read_slices(dataset, starts, lengths, dtype=None, cap=None):
                 )
             dataset.id.read(h5py.h5s.create_simple(values.shape), file_space, values)
     return values
-
-
-@contextmanager
-def _no_slot():
-    yield
 
 
 class RequestCap:

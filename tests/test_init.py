@@ -45,7 +45,7 @@ def test_missing_mpi_names_the_extra(monkeypatch):
 
 
 # modules that need mpi4py and virgodc to import
-MPI_MODULES = {"mask_haloes"}
+MPI_MODULES = {"mask_halos"}
 HAVE_MPI_EXTRA = all(importlib.util.find_spec(name) is not None for name in ("mpi4py", "virgo"))
 
 

@@ -65,10 +65,10 @@ Set it with any of:
 
 .. code-block:: python
 
-    import swiftlet
-    swiftlet.set_max_threads(16)            # while running, from then on
-    swiftlet.max_threads()                  # the maximum: 16, or None for "all"
-    swiftlet.threads.thread_limit()         # the threads actually used: the maximum, capped by the cores allowed
+    from swiftlet.threads import max_threads, set_max_threads, thread_limit
+    set_max_threads(16)            # while running, from then on
+    max_threads()                  # the maximum: 16, or None for "all"
+    thread_limit()                 # the threads actually used: the maximum, capped by the cores allowed
 
 The value is read each time threaded code runs, so changing it while running takes effect from the next call.
 
@@ -131,7 +131,7 @@ were in flight at once.
     particles = lightcone.place_snapshot_particles_in_shell(
         (0.05, 0.1), ["Masses"], particle_types="PartType1", comm=comm,
     )
-    haloes = lightcone.place_halos_in_shell((0.05, 0.1), comm=comm)
+    halos = lightcone.place_halos_in_shell((0.05, 0.1), comm=comm)
 
 
 .. caution::
@@ -159,7 +159,7 @@ Example job scripts
    * - Job script
      - Runs
 
-   * - ``snapshot_beam_projection.sh``, ``snapshot_beam_zoom_on_haloes.sh``, ``snapshot_beam_halo_placement.sh``,
+   * - ``snapshot_beam_projection.sh``, ``snapshot_beam_zoom_on_halos.sh``, ``snapshot_beam_halo_placement.sh``,
        ``snapshot_close_repeat_check.sh``
      - one process, with threads
 

@@ -25,15 +25,14 @@ FLAMINGO lightcones and HEALPix maps
 
 *   :mod:`swiftlet.flamingo_lightcones`: functions that read in the redshift bounds of the :term:`shells <shell>` of 
     FLAMINGO's lightcones, 
-    :func:`flamingo_shell_redshift_file <swiftlet.flamingo_lightcones.flamingo_shell_redshift_file>` (see
-    :ref:`shell-redshifts`)
+    ``flamingo_shell_redshift_file`` (see :ref:`shell-redshifts`)
 *   :mod:`swiftlet.healpix_map_utils`: functions to rotate the HEALPix maps of FLAMINGO's lightcone shells
     (:func:`rotate_map <swiftlet.healpix_map_utils.rotate_map>`, or
     :func:`rotate_map_fast <swiftlet.healpix_map_utils.rotate_map_fast>` with the pixel weights), and sum them
     (:func:`write_rotated_lightcone_chunks <swiftlet.healpix_map_utils.write_rotated_lightcone_chunks>`,
     :func:`sum_maps <swiftlet.healpix_map_utils.sum_maps>`)
-*   :mod:`swiftlet.mask_haloes`: methods to build binary masks of the haloes in a HEALPix map, in bins of mass, with MPI
-    (:func:`write_binary_masks <swiftlet.mask_haloes.write_binary_masks>`)
+*   :mod:`swiftlet.mask_halos`: methods to build binary masks of the haloes in a HEALPix map, in bins of mass, with MPI
+    (:func:`write_binary_masks <swiftlet.mask_halos.write_binary_masks>`)
 
 
 Redshifts, cosmology and units

@@ -14,6 +14,7 @@ from .beam_plotting import BeamPlot, round_up_10
 import swiftsimio as sw
 from swiftsimio.objects import cosmo_array
 
+__all__ = ["BeamProjection"]
 
 # particle types that can be placed in the slice
 PARTICLE_TYPES = ("Gas", "DM")

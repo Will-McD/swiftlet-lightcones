@@ -9,6 +9,8 @@ your own) should all be .yaml files.
 import re
 import numpy as np
 
+# no public names: what is here is used by the rest of the package
+__all__ = []
 
 # a row of the table on a line of its own: "- [v, v, ...]", with an optional comment
 _ROW_LINE = re.compile(r"^\s+-\s*\[([^\]#]*)\]\s*(#.*)?$")

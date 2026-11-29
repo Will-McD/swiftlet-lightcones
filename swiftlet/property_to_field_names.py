@@ -1,6 +1,9 @@
 #!/bin/env python
 """Dictionaries to transfer between swiftsimio naming conventions and lightcone naming conventions."""
 
+# no public names: what is here is used by the rest of the package
+__all__ = []
+
 property_to_field = {
     "ComptonYParameters": "compton_y_parameters",
     "Coordinates": "coordinates",

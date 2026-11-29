@@ -353,7 +353,7 @@ def sorted_rows(snap_nr, ids, coords, a, edge):
     return snap_nr[order], ids[order], coords[order], a[order]
 
 
-def place_haloes_and_particles(
+def place_halos_and_particles(
     halo_format, beam_vector, ang_radius_deg, redshift_range, orientation_lock, edge, **lightcone_kwargs
 ):
     """
@@ -414,7 +414,7 @@ LIGHTCONES = [
 
 @pytest.mark.parametrize("orientation_lock", [None, "cube", "sphere"])
 @pytest.mark.parametrize("beam_vector, ang_radius_deg, redshift_range", LIGHTCONES)
-def test_haloes_placed_as_particles_at_their_centres(
+def test_halos_placed_as_particles_at_their_centres(
     fake_runs, beam_vector, ang_radius_deg, redshift_range, orientation_lock
 ):
     """
@@ -422,7 +422,7 @@ def test_haloes_placed_as_particles_at_their_centres(
     snapshots: from the same snapshots, at the same lightcone positions and expansion factors, each the same
     number of times.
     """
-    halo_rows, particle_rows = place_haloes_and_particles(
+    halo_rows, particle_rows = place_halos_and_particles(
         fake_runs, beam_vector, ang_radius_deg, redshift_range, orientation_lock, edge=False
     )
     assert len(halo_rows[0]) > 0
@@ -439,16 +439,16 @@ def test_haloes_placed_as_particles_at_their_centres(
 
 @pytest.mark.parametrize("orientation_lock", [None, "cube", "sphere"])
 @pytest.mark.parametrize("beam_vector, ang_radius_deg, redshift_range", LIGHTCONES)
-def test_haloes_on_cell_faces_placed_as_particles(
+def test_halos_on_cell_faces_placed_as_particles(
     fake_runs, beam_vector, ang_radius_deg, redshift_range, orientation_lock
 ):
     """
-    Place the centre of haloes on the edges and/or faces of the snapshot box tiles.
-    Ensure that both particles and haloes have:
+    Place the centre of halos on the edges and/or faces of the snapshot box tiles.
+    Ensure that both particles and halos have:
         1) the same re-orientation for edge cases.
         2) are not wrapped around the tile, but instead remain on the tiles face.
     """
-    halo_rows, particle_rows = place_haloes_and_particles(
+    halo_rows, particle_rows = place_halos_and_particles(
         fake_runs, beam_vector, ang_radius_deg, redshift_range, orientation_lock, edge=True
     )
     assert len(halo_rows[0]) > 0
@@ -457,7 +457,7 @@ def test_haloes_on_cell_faces_placed_as_particles(
 
 @pytest.mark.parametrize("orientation_lock", [None, "cube"])
 @pytest.mark.parametrize("beam_vector, ang_radius_deg, redshift_range", LIGHTCONES)
-def test_haloes_read_in_chunks_as_whole(fake_runs, beam_vector, ang_radius_deg, redshift_range, orientation_lock):
+def test_halos_read_in_chunks_as_whole(fake_runs, beam_vector, ang_radius_deg, redshift_range, orientation_lock):
     """
     Test that reading the SOAP catalogues in chunks places the same haloes, in the same order as when reading them
     whole catalogue.
@@ -480,7 +480,7 @@ def test_haloes_read_in_chunks_as_whole(fake_runs, beam_vector, ang_radius_deg, 
         assert chunked.metadata == whole.metadata
 
 
-def test_haloes_with_mpi_communicator_as_serial(fake_runs):
+def test_halos_with_mpi_communicator_as_serial(fake_runs):
     """
     With one MPI rank test that the SOAP catalogues are shared out in pieces, as particle files are, and the
     same haloes are placed, in the same order, as in serial, for reading the catalogue whole or via chunks.
@@ -668,7 +668,7 @@ def test_cell_data_read_once_across_calls(fake_runs):
 
 
 @pytest.mark.parametrize("shell_z", [(0.0, 0.06), (0.05, 0.15), (0.1, 0.35)])
-def test_particles_and_haloes_choose_the_same_snapshots(fake_runs, shell_z):
+def test_particles_and_halos_choose_the_same_snapshots(fake_runs, shell_z):
     """
     Test that particles and haloes choose the same snapshots for the same shell, with and without use_snapshots.
     """
@@ -680,10 +680,10 @@ def test_particles_and_haloes_choose_the_same_snapshots(fake_runs, shell_z):
             particles = lightcone.last_shell.snapshots.tolist()
 
             lightcone.gather_halo_catalogues(shell_z, use_snapshots=use_snapshots, halo_format=fake_runs)
-            haloes = lightcone.last_shell.snapshots.tolist()
+            halos = lightcone.last_shell.snapshots.tolist()
 
         assert len(particles) > 0
-        assert haloes == particles, use_snapshots
+        assert halos == particles, use_snapshots
 
 
 def test_each_call_has_its_own_read_state(fake_runs):
@@ -719,7 +719,7 @@ def test_each_call_has_its_own_read_state(fake_runs):
         assert not hasattr(lightcone, name), name
 
 
-def test_no_haloes_without_snapshots_in_the_shell(fake_runs):
+def test_no_halos_without_snapshots_in_the_shell(fake_runs):
     """
     Test that all haloes have a snapshot number.
     No snapshot in the shell, no catalogue is gathered and no halo placed, in serial and with MPI.
@@ -840,7 +840,7 @@ def test_missing_soap_catalogue_filled_with_a_warning(fake_run_dir, fake_runs):
     assert lightcone.last_shell.cell_snapshot == 76
 
 
-@pytest.mark.parametrize("kind", ["particles", "haloes"])
+@pytest.mark.parametrize("kind", ["particles", "halos"])
 @pytest.mark.parametrize("orientation_lock", [None, "cube", "sphere"])
 @pytest.mark.parametrize(
     "beam_vector, ang_radius_deg",
@@ -987,13 +987,13 @@ def place_lattice(lightcone, redshift_range, kind, run_dir):
     if kind == "particles":
         return particle_rows(place_particles(lightcone, redshift_range))
 
-    haloes = lightcone.place_halos_in_shell(redshift_range, halo_format=soap_format(run_dir, LATTICE_SIM))
+    halos = lightcone.place_halos_in_shell(redshift_range, halo_format=soap_format(run_dir, LATTICE_SIM))
 
     return particle_rows(
         {
-            "SnapshotNumber": haloes["Lightcone/SnapshotNumber"],
-            "ParticleIDs": haloes["InputHalos/HaloCatalogueIndex"],
-            "Coordinates": haloes["Lightcone/HaloCentre"],
+            "SnapshotNumber": halos["Lightcone/SnapshotNumber"],
+            "ParticleIDs": halos["InputHalos/HaloCatalogueIndex"],
+            "Coordinates": halos["Lightcone/HaloCentre"],
         }
     )
 
@@ -1250,7 +1250,7 @@ def test_not_reoriented_lattice_carries_the_ids_of_the_box(
     table = unchanged_orientation_table(tmp_path)
     expected_idx = np.unique(lattice_index(lattice_in_shell(*r_range, beam_vector, ang_radius_deg)), axis=0)
     placed = {}
-    for kind in ("particles", "haloes"):
+    for kind in ("particles", "halos"):
         lightcone = new_lightcone(
             LATTICE_SIM, beam_vector, orientation_lock, orientation_table=table, ang_radius_deg=ang_radius_deg
         )
@@ -1262,12 +1262,12 @@ def test_not_reoriented_lattice_carries_the_ids_of_the_box(
         assert len(np.unique(np.floor(coords / BOXSIZE + 0.5).astype(int), axis=0)) > 1
         placed[kind] = (snap_nr, ids, coords)
     # the same points as particles and as haloes, compared in the same order
-    particles, haloes = placed["particles"], placed["haloes"]
+    particles, halos = placed["particles"], placed["halos"]
     order_p = np.lexsort((particles[1], particles[0]))
-    order_h = np.lexsort((haloes[1], haloes[0]))
-    np.testing.assert_array_equal(particles[0][order_p], haloes[0][order_h])
-    np.testing.assert_array_equal(particles[1][order_p], haloes[1][order_h])
-    np.testing.assert_allclose(particles[2][order_p], haloes[2][order_h], atol=1e-6)
+    order_h = np.lexsort((halos[1], halos[0]))
+    np.testing.assert_array_equal(particles[0][order_p], halos[0][order_h])
+    np.testing.assert_array_equal(particles[1][order_p], halos[1][order_h])
+    np.testing.assert_allclose(particles[2][order_p], halos[2][order_h], atol=1e-6)
 
 
 def test_not_reoriented_check_finds_wrong_ids():
@@ -1425,7 +1425,7 @@ def test_mpi_matches_serial(
         ),
     ],
 )
-def test_mpi_haloes_match_serial(
+def test_mpi_halos_match_serial(
     fake_run_dir,
     tmp_path,
     nr_ranks,
@@ -1463,7 +1463,7 @@ def test_mpi_haloes_match_serial(
             "-n",
             str(nr_ranks),
             sys.executable,
-            str(Path(__file__).parent / "mpi_place_haloes.py"),
+            str(Path(__file__).parent / "mpi_place_halos.py"),
             json.dumps(args),
         ],
         env=env,
@@ -1675,7 +1675,7 @@ def placed_particles_by_tile(lightcone, redshift_range, ang_radius_deg):
     return np.concatenate(snap_nr), np.concatenate(ids), np.concatenate(tiles)
 
 
-def placed_haloes_by_tile(lightcone, halo_format, redshift_range, ang_radius_deg, monkeypatch):
+def placed_halos_by_tile(lightcone, halo_format, redshift_range, ang_radius_deg, monkeypatch):
     """
     Same as above but for haloes.
 
@@ -1789,12 +1789,12 @@ def test_no_repeats_within_a_tile(
 
     lightcone = new_lightcone(HALO_SIM, beam_vector, orientation_lock, ang_radius_deg=ang_radius_deg)
     particles = placed_particles_by_tile(lightcone, redshift_range, ang_radius_deg)
-    haloes = placed_haloes_by_tile(lightcone, fake_runs, redshift_range, ang_radius_deg, monkeypatch)
+    halos = placed_halos_by_tile(lightcone, fake_runs, redshift_range, ang_radius_deg, monkeypatch)
 
-    assert len(particles[0]) > 0 and len(haloes[0]) > 0
+    assert len(particles[0]) > 0 and len(halos[0]) > 0
 
     most_particle = assert_no_repeats_in_a_tile(*particles, "particles")
-    most_halo = assert_no_repeats_in_a_tile(*haloes, "haloes")
+    most_halo = assert_no_repeats_in_a_tile(*halos, "halos")
     if beam_vector is None:
         # the shell reaches past the observer's box, so objects are placed in more than one tile
         assert most_particle > 1 and most_halo > 1
@@ -1804,7 +1804,7 @@ def test_no_repeats_within_a_tile(
         rows = np.column_stack([snap_nr, ids, tiles])
         return rows[np.lexsort(rows.T[::-1])]
 
-    np.testing.assert_array_equal(sorted_rows_by_tile(*haloes), sorted_rows_by_tile(*particles))
+    np.testing.assert_array_equal(sorted_rows_by_tile(*halos), sorted_rows_by_tile(*particles))
 
 
 def read_fake_snapshot(sim_name, snap_nr):
@@ -2146,7 +2146,7 @@ def test_outputs_carry_the_lightcone_settings(
     halos = lightcone.place_halos_in_shell(redshift_range, halo_format=fake_runs)
     assert len(halos["Lightcone/SnapshotNumber"]) > 0
 
-    assert_settings(halos.metadata, "haloes placed")
+    assert_settings(halos.metadata, "halos placed")
 
     # written to and read back from HDF5 attributes
     with h5py.File(tmp_path / "metadata.hdf5", "w") as f:
@@ -2279,7 +2279,7 @@ def test_not_reoriented_lattice_with_an_observer_position(
     table = unchanged_orientation_table(tmp_path)
     expected_idx = np.unique(lattice_index(lattice_in_shell(*r_range, beam_vector, ang_radius_deg)), axis=0)
 
-    for kind in ("particles", "haloes"):
+    for kind in ("particles", "halos"):
         lightcone = new_lightcone(
             LATTICE_SIM,
             beam_vector,
@@ -2300,11 +2300,11 @@ def test_not_reoriented_lattice_with_an_observer_position(
 
 
 @pytest.mark.parametrize("orientation_lock", [None, "cube", "sphere"])
-def test_haloes_placed_as_particles_with_an_observer_position(fake_runs, orientation_lock):
+def test_halos_placed_as_particles_with_an_observer_position(fake_runs, orientation_lock):
     """
-    Test that with an observer position haloes are still placed exactly as the particles at their centres.
+    Test that with an observer position halos are still placed exactly as the particles at their centres.
     """
-    halo_rows, particle_rows = place_haloes_and_particles(
+    halo_rows, particle_rows = place_halos_and_particles(
         fake_runs, (1, 2, 3), 15.0, (0.05, 0.25), orientation_lock, edge=False, observer_position=OBSERVER
     )
     assert len(halo_rows[0]) > 0
@@ -2424,7 +2424,7 @@ def test_observer_position_in_the_metadata(fake_runs, tmp_path):
     assert without["observer_cell_shift"] is None
 
 
-@pytest.mark.parametrize("kind", ["particles", "haloes"])
+@pytest.mark.parametrize("kind", ["particles", "halos"])
 def test_mpi_with_an_observer_position_matches_serial(fake_run_dir, fake_runs, tmp_path, kind):
     """
     Test that with an observer position, the particles and haloes placed on 3 MPI ranks are those placed in serial.
@@ -2450,7 +2450,7 @@ def test_mpi_with_an_observer_position_matches_serial(fake_run_dir, fake_runs, t
         output=str(tmp_path / "placed"),
     )
 
-    script = "mpi_place_particles.py" if kind == "particles" else "mpi_place_haloes.py"
+    script = "mpi_place_particles.py" if kind == "particles" else "mpi_place_halos.py"
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join([str(Path(__file__).resolve().parents[1]), env.get("PYTHONPATH", "")])
     run = subprocess.run(
@@ -2506,8 +2506,8 @@ def test_observer_written_to_the_output_files(fake_runs, tmp_path):
     from swiftlet.repeat_check import find_close_cell_repeats, write_close_repeats
 
     lightcone = new_lightcone(HALO_SIM, (1, 2, 3), "cube", ang_radius_deg=20.0, observer_position=OBSERVER)
-    haloes = lightcone.place_halos_in_shell((0.05, 0.25), halo_format=fake_runs)
-    expected = {name: haloes.metadata[name] for name in ("observer_position", "observer_corner", "observer_cell_shift")}
+    halos = lightcone.place_halos_in_shell((0.05, 0.25), halo_format=fake_runs)
+    expected = {name: halos.metadata[name] for name in ("observer_position", "observer_corner", "observer_cell_shift")}
 
     assert expected["observer_position"] == list(OBSERVER)
     assert expected["observer_corner"] == approx(list(OBSERVER_CORNER))
@@ -2519,16 +2519,16 @@ def test_observer_written_to_the_output_files(fake_runs, tmp_path):
         assert read["observer_corner"] == approx(expected["observer_corner"]), what
         assert read["observer_cell_shift"] == expected["observer_cell_shift"], what
 
-    # the haloes of one snapshot, in a halo lightcone file
-    snap_nr = int(haloes["Lightcone/SnapshotNumber"].value[0])
-    keep = haloes["Lightcone/SnapshotNumber"].value == snap_nr
-    one_snapshot = snapshot_lightcone.LightconeOutput({k: v[keep] for k, v in haloes.items()}, haloes.metadata)
+    # the halos of one snapshot, in a halo lightcone file
+    snap_nr = int(halos["Lightcone/SnapshotNumber"].value[0])
+    keep = halos["Lightcone/SnapshotNumber"].value == snap_nr
+    one_snapshot = snapshot_lightcone.LightconeOutput({k: v[keep] for k, v in halos.items()}, halos.metadata)
 
     snapshot_lightcone.write_halo_lightcone_file(
-        tmp_path / "haloes.hdf5", one_snapshot, fake_runs.format(snap_nr=snap_nr), {}, one_snapshot.metadata
+        tmp_path / "halos.hdf5", one_snapshot, fake_runs.format(snap_nr=snap_nr), {}, one_snapshot.metadata
     )
 
-    with h5py.File(tmp_path / "haloes.hdf5", "r") as f:
+    with h5py.File(tmp_path / "halos.hdf5", "r") as f:
         assert_observer_written(f["Lightcone"], "halo lightcone file")
 
     # a close repeat report of the same lightcone

@@ -506,17 +506,17 @@ def test_mpi_requests_capped(fake_run_dir, fake_runs, tmp_path, nr_ranks, remote
 SOAP_PROPERTIES = ["InputHalos/HaloCentre", "InputHalos/HaloCatalogueIndex"]
 
 
-def halo_rows(haloes):
+def halo_rows(halos):
     """Rows of (snapshot, catalogue index, SOAP row, centre [Mpc]) of placed haloes, sorted, to compare two sets."""
-    snap_nr = haloes["Lightcone/SnapshotNumber"].value.astype(int)
-    index = haloes["InputHalos/HaloCatalogueIndex"].value.astype(int)
-    soap_index = haloes["InputHalos/SOAPIndex"].value.astype(int)
-    centre = haloes["Lightcone/HaloCentre"].to_value("Mpc")
+    snap_nr = halos["Lightcone/SnapshotNumber"].value.astype(int)
+    index = halos["InputHalos/HaloCatalogueIndex"].value.astype(int)
+    soap_index = halos["InputHalos/SOAPIndex"].value.astype(int)
+    centre = halos["Lightcone/HaloCentre"].to_value("Mpc")
     order = np.lexsort((centre[:, 2], centre[:, 1], centre[:, 0], soap_index, index, snap_nr))
     return snap_nr[order], index[order], soap_index[order], centre[order]
 
 
-def assert_same_haloes(rows, other):
+def assert_same_halos(rows, other):
     """Two sets of halo rows are the same haloes at the same positions."""
     assert len(rows[0]) == len(other[0]) > 0
     for mine, theirs in zip(rows[:3], other[:3]):
@@ -576,11 +576,11 @@ def test_soap_reader_remote(fake_runs, fake_run_dir):
 
 @pytest.mark.parametrize("soap_chunk_size", [None, 700])
 @pytest.mark.parametrize("beam_vector, ang_radius_deg, redshift_range", LIGHTCONES)
-def test_remote_places_the_same_haloes(
+def test_remote_places_the_same_halos(
     fake_runs, fake_run_dir, monkeypatch, beam_vector, ang_radius_deg, redshift_range, soap_chunk_size
 ):
     """
-    Check a remote simulation places the haloes of its SOAP catalogues on the server exactly as the simulation on disk.
+    Check a remote simulation places the halos of its SOAP catalogues on the server exactly as the simulation on disk.
     """
     local = lightcone_of(Simulation.from_label(BOX_RES, HALO_SIM), beam_vector, "cube", ang_radius_deg=ang_radius_deg)
     expected = local.place_halos_in_shell(redshift_range, soap_chunk_size=soap_chunk_size, halo_format=fake_runs)
@@ -597,7 +597,7 @@ def test_remote_places_the_same_haloes(
     remote = lightcone_of(simulation, beam_vector, "cube", ang_radius_deg=ang_radius_deg)
     placed = remote.place_halos_in_shell(redshift_range, soap_chunk_size=soap_chunk_size)
 
-    assert_same_haloes(halo_rows(placed), halo_rows(expected))
+    assert_same_halos(halo_rows(placed), halo_rows(expected))
     soap_requests = [r for r in simulation.remote.log.requests if r.dataset.startswith("/InputHalos/")]
 
     assert soap_requests and all(r.nr_slices == 1 for r in soap_requests)  # one slice per chunk of rows
@@ -607,11 +607,11 @@ def test_remote_places_the_same_haloes(
 def test_halo_lightcone_file_from_a_remote_catalogue(fake_runs, fake_run_dir, tmp_path):
     """Test that a halo lightcone file written with the units of a remote SOAP catalogue is the same as one on disk."""
     lightcone = lightcone_of(Simulation.from_label(BOX_RES, HALO_SIM), (0, 0, 1), "cube", ang_radius_deg=20.0)
-    haloes = lightcone.place_halos_in_shell((0.05, 0.25), halo_format=fake_runs)
-    snap_nr = int(haloes["Lightcone/SnapshotNumber"].value[0])
+    halos = lightcone.place_halos_in_shell((0.05, 0.25), halo_format=fake_runs)
+    snap_nr = int(halos["Lightcone/SnapshotNumber"].value[0])
 
-    keep = haloes["Lightcone/SnapshotNumber"].value == snap_nr
-    one = snapshot_lightcone.LightconeOutput({k: v[keep] for k, v in haloes.items()}, haloes.metadata)
+    keep = halos["Lightcone/SnapshotNumber"].value == snap_nr
+    one = snapshot_lightcone.LightconeOutput({k: v[keep] for k, v in halos.items()}, halos.metadata)
 
     local = fake_runs.format(snap_nr=snap_nr)
     # write test halo lightcone files
@@ -654,7 +654,7 @@ def test_mpi_halo_requests_capped(fake_run_dir, fake_runs, tmp_path, nr_ranks, r
         remote=remote,
         delay=0.01 if remote else 0.0,
         max_concurrent_requests=max_concurrent_requests,
-        haloes=True,
+        halos=True,
         soap_chunk_size=500,  # 8 chunks of each catalogue of 4000 haloes
         **case,
     )
@@ -675,7 +675,7 @@ def test_mpi_halo_requests_capped(fake_run_dir, fake_runs, tmp_path, nr_ranks, r
         )
     )
     rows = tuple(placed[name][order] for name in ("SnapshotNumber", "HaloCatalogueIndex", "SOAPIndex", "HaloCentre"))
-    assert_same_haloes(rows, expected)
+    assert_same_halos(rows, expected)
 
     most = {entry["max_requests_in_flight"] for entry in entries}
     assert len(most) == 1

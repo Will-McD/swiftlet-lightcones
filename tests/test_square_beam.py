@@ -96,7 +96,7 @@ def test_square_between_its_inner_and_outer_circles(fake_runs):
 
 
 @pytest.mark.parametrize("orientation_lock", [None, "sphere"])
-def test_square_haloes_placed_as_particles(fake_runs, orientation_lock):
+def test_square_halos_placed_as_particles(fake_runs, orientation_lock):
     """
     Check the haloes of a square beam are placed exactly as particles at their centres, and every one is inside the
     square.
@@ -107,16 +107,16 @@ def test_square_haloes_placed_as_particles(fake_runs, orientation_lock):
     particles = place_particles(lightcone, redshift_range)
     rows = {}
     for name, data, ids, centre, a in (
-        ("haloes", halos, "InputHalos/HaloCatalogueIndex", "Lightcone/HaloCentre", "Lightcone/ExpansionFactor"),
+        ("halos", halos, "InputHalos/HaloCatalogueIndex", "Lightcone/HaloCentre", "Lightcone/ExpansionFactor"),
         ("particles", particles, "ParticleIDs", "Coordinates", "ExpansionFactors"),
     ):
-        snap = data["Lightcone/SnapshotNumber" if name == "haloes" else "SnapshotNumber"]
+        snap = data["Lightcone/SnapshotNumber" if name == "halos" else "SnapshotNumber"]
         rows[name] = sorted_rows(
             snap.value.astype(int), data[ids].value.astype(int), data[centre].to_value("Mpc"), data[a].value, False
         )
-    assert len(rows["haloes"][0]) > 0
-    assert_same_rows(rows["haloes"], rows["particles"])
-    assert np.all(in_square(rows["haloes"][2], lightcone, SIDE, slack=-1e-9))
+    assert len(rows["halos"][0]) > 0
+    assert_same_rows(rows["halos"], rows["particles"])
+    assert np.all(in_square(rows["halos"][2], lightcone, SIDE, slack=-1e-9))
 
 
 def test_numba_and_numpy_pyramids_agree():

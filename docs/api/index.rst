@@ -94,7 +94,7 @@ Projections and HEALPix maps
    lightcone_projections
    beam_plotting
    healpix_map_utils
-   mask_haloes
+   mask_halos
    flamingo_lightcones
 
 

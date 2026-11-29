@@ -186,8 +186,8 @@ The following describes the various tests within `test_snapshot_lightcone_placem
 
 MPI tests
 ---------
-The MPI tests, :func:`!test_mpi_matches_serial` and :func:`!test_mpi_haloes_match_serial`, run ``mpi_place_particles.py`` 
-and ``mpi_place_haloes.py`` with ``mpiexec -n 2`` and ``-n 3``.
+The MPI tests, :func:`!test_mpi_matches_serial` and :func:`!test_mpi_halos_match_serial`, run ``mpi_place_particles.py`` 
+and ``mpi_place_halos.py`` with ``mpiexec -n 2`` and ``-n 3``.
 They use the ``mpiexec`` next to the Python executable (where the ``mpich`` wheel installs it) if there is one, otherwise 
 the one on the ``PATH``. They are skipped if there is no ``mpiexec`` or if mpi4py cannot be imported.
 

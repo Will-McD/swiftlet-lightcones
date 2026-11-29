@@ -73,7 +73,7 @@ MPI is not required to build lightcones from snapshots, and is not installed unl
 are built in serial. MPI is needed for the faster parallel methods of the
 :class:`swiftlet.snapshot_lightcone.SnapshotLightcone` class used to build lightcones (those given an MPI communicator,
 ``comm``), visualising the lightcone with the :class:`BeamProjection <swiftlet.lightcone_projections.BeamProjection>`
-class and for generating binary masks of haloes on the sky (:mod:`swiftlet.mask_haloes`).
+class and for generating binary masks of haloes on the sky (:mod:`swiftlet.mask_halos`).
 
 MPI support is the ``mpi`` extra, mpi4py and virgodc, which ``make_venv.sh`` and ``make_cosma_env.sh`` install:
 

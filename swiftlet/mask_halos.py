@@ -21,6 +21,8 @@ from .mpi_support import import_mpi, import_virgo_mpi
 import datetime as dt
 from contextlib import ExitStack
 
+__all__ = ["write_binary_masks"]
+
 MPI = import_mpi()
 phdf5, psort = import_virgo_mpi()
 
@@ -226,7 +228,7 @@ def read_shell_halo_properties(
     # load halo lightcone dataset
     halo_data = mf.read(halo_lightcone_datasets, group="/", read_attributes=True)
 
-    # number of haloes
+    # number of halos
     nr_halos = len(halo_data["Lightcone/SnapshotNumber"])
     halo_data[radius_prop] = None
     halo_data[mass_prop] = None

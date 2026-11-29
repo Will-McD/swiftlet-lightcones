@@ -17,7 +17,7 @@ comm = MPI.COMM_WORLD
 comm_rank = comm.Get_rank()
 
 
-def gather_snapshot_haloes(halos, properties, snap_nr):
+def gather_snapshot_halos(halos, properties, snap_nr):
     """
     Gather the haloes placed from one snapshot, and their SOAP properties, from every rank onto rank 0.
 
@@ -136,7 +136,7 @@ if __name__ == "__main__":
 
     # write the haloes of the selected snapshot to a in a lightcone_io halo lightcone file
     local_snapshots = halos["Lightcone/SnapshotNumber"].value.astype(int)
-    snapshot_halos, snapshot_properties = gather_snapshot_haloes(halos, None, args.snapshot_number)
+    snapshot_halos, snapshot_properties = gather_snapshot_halos(halos, None, args.snapshot_number)
     if comm_rank == 0:
         output_filename = f"{args.output_dir}/lightcone_halos_{args.snapshot_number:04d}.hdf5"
         write_halo_lightcone_file(

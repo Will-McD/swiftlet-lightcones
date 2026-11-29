@@ -125,7 +125,7 @@ catalogues, and then store the selected central haloes in HDF5 files with one fi
 
     snap_nr = halos["Lightcone/SnapshotNumber"].value.astype(int)
     soap_index = halos["InputHalos/SOAPIndex"].value.astype(int)
-    numb_haloes = len(soap_index)
+    numb_halos = len(soap_index)
     
     # iterate through snapshots haloes are from 
     for snap in np.unique(snap_nr):
@@ -169,7 +169,7 @@ the same as any of FLAMINGO's halo lightcones.
         "InputHalos/IsCentral",
         "InputHalos/HaloCatalogueIndex"
         ] 
-    haloes = halo_file.read_halos(read_properties)
+    halos = halo_file.read_halos(read_properties)
 
 
 .. _build-part-lightcone:

@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# Download the FLAMINGO lightcone shell redshift files into an existing ExtraSWIFTLightcones environment,
+# Download the FLAMINGO lightcone shell redshift files into an existing environment,
 # and export their paths (L1_REDSHIFTS_FILENAME and L2P8_REDSHIFTS_FILENAME) when it is activated.
 # This is already done by make_venv.sh and make_cosma_env.sh.
 #

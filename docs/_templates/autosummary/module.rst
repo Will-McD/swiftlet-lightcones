@@ -4,24 +4,24 @@
    :no-members:
 
 {% block classes %}
-{% if classes | reject('in', hidden | map('replace', fullname ~ '.', '') | list) | list %}
+{% if classes %}
 .. rubric:: Classes
 
 .. autosummary::
    :nosignatures:
-{% for item in classes if fullname ~ '.' ~ item not in hidden %}
+{% for item in classes %}
    {{ item }}
 {%- endfor %}
 {% endif %}
 {% endblock %}
 
 {% block functions %}
-{% if functions | reject('in', hidden | map('replace', fullname ~ '.', '') | list) | list %}
+{% if functions %}
 .. rubric:: Functions
 
 .. autosummary::
    :nosignatures:
-{% for item in functions if fullname ~ '.' ~ item not in hidden %}
+{% for item in functions %}
    {{ item }}
 {%- endfor %}
 {% endif %}
