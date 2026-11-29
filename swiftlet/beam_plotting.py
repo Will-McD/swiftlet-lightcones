@@ -482,7 +482,7 @@ class BeamPlot:
                                     inner arc (0) to the outer arc (1), see :func:`add_wedge`
         :type   title_radius:       list of float
         :param  norms:              colour normalisation of each segment of the beam: "log", "linear" or a
-                                    matplotlib.colors.Normalize (see ``colour_norm``), if None, all are "log"
+                                    matplotlib.colors.Normalize, if None, all are "log"
         :type   norms:              list
         :param  outline_kwargs:     keyword arguments of an outline of the whole beam drawn over the wedges, so the
                                     outer edges can be styled differently from the lines between the wedges. Same
@@ -690,7 +690,7 @@ class BeamPlot:
                                                 the inner arc (0, rmin) to the outer arc (1, rmax).
         :type   title_radius:               float
         :param  norm:                       colour normalisation, "log", "linear" or a
-                                            matplotlib.colors.Normalize, see :func:`colour_norm`
+                                            matplotlib.colors.Normalize.
         :type   norm:                       str or matplotlib.colors.Normalize
         :param  interpolation:              matplotlib imshow interpolation of the image, (e.g. "nearest")
         :type   interpolation:              str
