@@ -14,8 +14,7 @@ import matplotlib.pyplot as plt
 import hdfstream
 from swiftlet.snapshot_lightcone import SnapshotSquareBeam
 from swiftlet.simulation_suites import Simulation
-from swiftlet.example_plot_settings import plot_settings, cmap_MCG
-
+from plot_settings import plot_settings, cmap_MCG
 
 # the SOAP lookup, the plot settings and the server are those of the circular beam's example, in the same directory
 from snapshot_beam_halo_placement import (

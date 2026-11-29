@@ -5,12 +5,15 @@ Example script to highlilght how cells within the snapshots boxes (and tiles in 
 creating new 'unique' tiles as they placed in to the lightcone.
 """
 
+import sys
 import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.patheffects as pe
 from matplotlib.lines import Line2D
 from pathlib import Path
-from swiftlet.example_plot_settings import plot_settings, cmap_MCG
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # examples/, for plot_settings
+from plot_settings import plot_settings, cmap_MCG  # noqa: E402
 
 ###################################
 # Colors for each stage of repositioning snapshot cells into the lightcone

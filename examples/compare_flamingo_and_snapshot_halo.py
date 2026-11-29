@@ -58,7 +58,7 @@ from snapshot_beam_zoom_on_haloes import (
     gnomonic_zoom,
     smooth_weighted_particles,
 )
-from swiftlet.example_plot_settings import plot_settings
+from plot_settings import plot_settings
 from swiftlet.flamingo_lightcones import flamingo_shell_redshift_file
 from swiftlet.simulation_suites import Simulation
 from swiftlet.snapshot_cosmology import SnapshotCosmology

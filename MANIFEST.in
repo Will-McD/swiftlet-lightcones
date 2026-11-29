@@ -1,0 +1,12 @@
+# The files of the source distribution (sdist) uploaded to PyPI. 
+# Leave out what isn't needed to build the package.
+prune docs
+prune examples
+prune tools
+prune .github
+exclude .flake8 .readthedocs.yaml .gitignore .git-blame-ignore-revs
+
+# the files of examples/ and tools/ that the tests use
+include examples/snapshot_close_repeat_check.py
+include examples/diagrams/snapshot_lattice_diagram.py
+include tools/make_installed_orientation_tables.py

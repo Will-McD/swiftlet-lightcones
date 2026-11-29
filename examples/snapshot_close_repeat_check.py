@@ -24,7 +24,7 @@ from swiftlet.snapshot_cosmology import SnapshotCosmology
 from swiftlet.snapshot_lightcone import SnapshotAllSky, SnapshotBeam, SnapshotSquareBeam
 from swiftlet.repeat_check import find_close_cell_repeats, CloseRepeatWarning
 from swiftlet.beam_plotting import plot_beam_on_sky
-from swiftlet.example_plot_settings import plot_settings
+from plot_settings import plot_settings, cmap_MCG
 import matplotlib
 
 matplotlib.use("Agg")

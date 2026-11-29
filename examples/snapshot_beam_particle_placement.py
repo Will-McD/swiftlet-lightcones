@@ -11,7 +11,7 @@ from pathlib import Path
 from swiftlet.snapshot_cosmology import SnapshotCosmology
 from swiftlet.simulation_suites import Simulation
 from swiftlet.snapshot_lightcone import SnapshotBeam
-from swiftlet.example_plot_settings import plot_settings
+from plot_settings import plot_settings, cmap_MCG
 
 
 def beam_frame(beam_vector):

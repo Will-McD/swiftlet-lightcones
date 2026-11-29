@@ -24,6 +24,7 @@ We repeat this for when we do and do-not re-orient the tiles:
 
 """
 
+import sys
 import tempfile
 from pathlib import Path
 import h5py
@@ -37,7 +38,9 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
-from swiftlet.example_plot_settings import plot_settings, cmap_MCG
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # examples/, for plot_settings
+from plot_settings import plot_settings, cmap_MCG  # noqa: E402
 
 ############################################################################################################
 # DEFINE GLOBAL VARIABLES FOR THE FAKE SNAPSHOTS

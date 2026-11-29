@@ -3,7 +3,7 @@
 [![Build and test](https://github.com/Will-McD/ExtraSWIFTLightcones/actions/workflows/build_and_test.yml/badge.svg)](https://github.com/Will-McD/ExtraSWIFTLightcones/actions/workflows/build_and_test.yml)
 [![Documentation Status](https://readthedocs.org/projects/swiftlet-lightcones/badge/?version=latest)](https://swiftlet-lightcones.readthedocs.io/en/latest/)
 [![Version](https://img.shields.io/github/v/release/Will-McD/ExtraSWIFTLightcones?include_prereleases&sort=semver&label=version)](https://github.com/Will-McD/ExtraSWIFTLightcones/releases)
-[![Python](https://img.shields.io/badge/python-3.10%20%7C%203.12-blue)](https://github.com/Will-McD/ExtraSWIFTLightcones/blob/main/.github/workflows/build_and_test.yml)
+[![Python](https://img.shields.io/badge/python-3.10--3.14-blue)](https://github.com/Will-McD/ExtraSWIFTLightcones/blob/main/.github/workflows/build_and_test.yml)
 [![License](https://img.shields.io/github/license/Will-McD/ExtraSWIFTLightcones)](https://github.com/Will-McD/ExtraSWIFTLightcones/blob/main/LICENSE)
 
 SWIFTLET builds custom lightcones from the snapshots and SOAP halo catalogues of [SWIFT](https://swift.strw.leidenuniv.nl/docs/index.html) cosmological simulations.

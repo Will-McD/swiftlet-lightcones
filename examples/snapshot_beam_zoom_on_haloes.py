@@ -41,8 +41,7 @@ from swiftlet.snapshot_cosmology import SnapshotCosmology
 from swiftlet.snapshot_lightcone import SnapshotBeam
 from swiftlet.soap_reader import select_soap_rows
 from swiftlet.simulation_suites import Simulation
-from swiftlet.example_plot_settings import plot_settings
-
+from plot_settings import plot_settings, cmap_MCG
 
 # maps of each halo: the particle type, properties and how each particle is added to the map, the colour map and
 # the colour bar label

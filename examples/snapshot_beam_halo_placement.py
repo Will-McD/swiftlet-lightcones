@@ -11,8 +11,7 @@ import hdfstream
 from swiftlet.snapshot_lightcone import SnapshotBeam
 from swiftlet.simulation_suites import Simulation
 from swiftlet.soap_reader import read_soap_selected_rows, comoving
-from swiftlet.example_plot_settings import plot_settings, cmap_MCG
-
+from plot_settings import plot_settings, cmap_MCG
 
 # environmental variables for the plots
 # halo mass shown, and the colour map of its log10: one hue, from light (low mass) to dark (high mass)

@@ -16,12 +16,15 @@ orientation. As in SnapshotLightcone, the tiles sit on a regular lattice of whol
 on (mx, my, mz) * L.
 """
 
+import sys
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.lines import Line2D
 from pathlib import Path
-from swiftlet.example_plot_settings import plot_settings, cmap_MCG
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # examples/, for plot_settings
+from plot_settings import plot_settings, cmap_MCG  # noqa: E402
 
 
 def slice_to_3d(x, z):

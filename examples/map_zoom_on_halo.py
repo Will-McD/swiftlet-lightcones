@@ -31,7 +31,7 @@ from lightcone_io.units import units_from_attributes
 from swiftlet.simulation_suites import Simulation, output_redshifts
 from swiftlet.snapshot_redshifts import snapshot_redshift_range
 from swiftlet.flamingo_lightcones import flamingo_shell_redshift_file
-from swiftlet.example_plot_settings import plot_settings
+from plot_settings import plot_settings
 
 from pathlib import Path
 import hdfstream

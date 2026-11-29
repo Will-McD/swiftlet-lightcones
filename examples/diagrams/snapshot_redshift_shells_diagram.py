@@ -16,9 +16,10 @@ from pathlib import Path
 from astropy import units as u
 from astropy.cosmology import FlatLambdaCDM
 
-from swiftlet.example_plot_settings import plot_settings, cmap_MCG
 from swiftlet.simulation_suites import Simulation
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # examples/, for plot_settings
+from plot_settings import plot_settings, cmap_MCG  # noqa: E402
 
 # use the FLAMINGO fiducial cosmology, build it as an astropy cosmology object
 FLAMINGO_COSMOLOGY = FlatLambdaCDM(
