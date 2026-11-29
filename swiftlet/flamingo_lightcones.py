@@ -5,6 +5,9 @@ import os
 import re
 from .config import SHELL_REDSHIFT_FILES, default_redshift_dir, download_shell_redshifts, environment_data_dir
 
+# no public names: what is here is used by the rest of the package
+__all__ = []
+
 
 def flamingo_shell_redshift_file(box, download=True):
     """

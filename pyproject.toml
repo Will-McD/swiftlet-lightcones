@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61.0", "setuptools-scm>=8"]
+requires = ["setuptools>=77", "setuptools-scm>=8"] 
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -22,34 +22,43 @@ dependencies = [
     "healpy",
     "astropy",
     "numba",
-    "mpi4py",
-    "virgodc>=1.0.2",
     "matplotlib",
     "pyyaml",
 ]
+license = "GPL-3.0-or-later" 
+license-files = ["LICENSE"]
 classifiers = [
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering :: Astronomy",
     "Programming Language :: Python :: 3",
-    "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Operating System :: OS Independent",
 ]
 
 [project.optional-dependencies]
+mpi = ["mpi4py", "virgodc>=1.0.2"] # MPI (mpi4py also needs an MPI library, e.g. pip install mpich)
 test = ["pytest"]
 examples = ["cmasher", "hdfstream","tqdm",]
 docs = ["sphinx", "sphinx-rtd-theme", "sphinx-design", "sphinxcontrib-mermaid"] # for building the documentation
 all = ["swiftlet-lightcones[test,examples]"]
 
 [project.urls]
-Homepage = "https://github.com/Will-McD/ExtraSWIFTLightcones"
-Repository = "https://github.com/Will-McD/ExtraSWIFTLightcones.git"
-Issues = "https://github.com/Will-McD/ExtraSWIFTLightcones/issues"
-Documentation = "https://swiftlet-lightcones.readthedocs.io"
+Homepage = "https://github.com/Will-McD/swiftlet-lightcones"
+Repository = "https://github.com/Will-McD/swiftlet-lightcones.git"
+Issues = "https://github.com/Will-McD/swiftlet-lightcones/issues"
+Documentation = "https://extraswiftlightcones.readthedocs.io"
 
 [project.scripts]
 swiftlet-configure = "swiftlet.config:cli_configure"
 
-[tool.setuptools]
-packages = ["swiftlet"]
+[tool.setuptools.packages.find]
+# the package and its data directories (swiftlet.data.*, which have no __init__.py)
+include = ["swiftlet*"]
 
 [tool.setuptools.package-data]
 

@@ -112,7 +112,7 @@ in any text editor and are named:
 
 
 These tables are installed with SWIFTLET and can be rebuilt at any time with the provided tools: 
-`make_installed_orientation_tables <https://github.com/Will-McD/ExtraSWIFTLightcones/blob/main/tools/make_installed_orientation_tables.py>`_. 
+`make_installed_orientation_tables <https://github.com/Will-McD/swiftlet-lightcones/blob/main/tools/make_installed_orientation_tables.py>`_. 
 The installed tables will always have the same :term:`fingerprint` (a unique identifier of the tables content) so the 
 files hold exactly the tables lightcones have been made with:
 
@@ -195,7 +195,7 @@ per axis (every eighth of the box) there are :math:`48 \times 8^3 = 24576` disti
 
 .. code-block:: python
 
-    from swiftlet import write_orientation_tables
+    from swiftlet.snapshot_orientation import write_orientation_tables
 
     fingerprint = write_orientation_tables("orientation_tables.yaml", seed=0)
 
@@ -224,7 +224,7 @@ shape ``(N, 3)``:
 
 .. code-block:: python
 
-    from swiftlet import write_orientation_tables
+    from swiftlet.snapshot_orientation import write_orientation_tables
 
     my_tables = {
     "QuarterTurns": [[0, 0, 0], [1, 0, 0], [0, 2, 0]],
@@ -261,7 +261,7 @@ other tile:
 
 .. code-block:: python
 
-    from swiftlet import check_neighbouring_tiles, default_orientation_tables
+    from swiftlet.snapshot_orientation import check_neighbouring_tiles, default_orientation_tables
 
     report = check_neighbouring_tiles(default_orientation_tables(), nr_cells_axis=32, orientation_lock=None,
     orientation_seed=0)

@@ -15,7 +15,7 @@ import numpy as np
 import unyt
 import lightcone_io.particle_reader as pr
 from swiftlet.lightcone_projections import BeamProjection
-from swiftlet.example_plot_settings import plot_settings
+from plot_settings import plot_settings
 import cmasher as cmr  # noqa: F401 registers the "cmr.*" colour maps used by name
 from pathlib import Path
 

@@ -235,12 +235,11 @@ overlapping that tile's part of the lightcone. It then compares pairs of each ce
 
 
 If anything is found by :func:`find_close_cell_repeats <swiftlet.repeat_check.find_close_cell_repeats>` it 
-warns you with a :class:`CloseRepeatWarning <swiftlet.repeat_check.CloseRepeatWarning>`. The report holds the counts 
-(and the size of the shell checked: the number of tiles, of cells and cell copies, and of pairs of copies of the same 
-cell, every pair that could be a close repeat), the pairs (snapshot, cell, both tiles, both centres, their separation, 
-angle and difference in distance) and, for every repeated cell, its number of copies and the closest distance to its own 
-copies. ``output_file`` writes these to an HDF5 file, with the lightcone's settings and ``max_separation`` reports every 
-pair of copies closer than that.
+warns you with a ``CloseRepeatWarning``. The report holds the counts (and the size of the shell checked: the number of 
+tiles, of cells and cell copies, and of pairs of copies of the same cell, every pair that could be a close repeat), the 
+pairs (snapshot, cell, both tiles, both centres, their separation, angle and difference in distance) and, for every 
+repeated cell, its number of copies and the closest distance to its own copies. ``output_file`` writes these to an HDF5 
+file, with the lightcone's settings and ``max_separation`` reports every pair of copies closer than that.
 
 For a quicker check you can use the orientation tables by themselves with 
 :func:`check_neighbouring_tiles <swiftlet.snapshot_orientation.check_neighbouring_tiles>`, which finds the clashing
@@ -250,7 +249,7 @@ pairs between neighbouring tiles from the rows of the tables alone (see
 Visualising line-of-sight pairs
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-The example `snapshot_close_repeat_check.py <https://github.com/Will-McD/ExtraSWIFTLightcones/blob/main/examples/snapshot_close_repeat_check.py>`_ 
+The example `snapshot_close_repeat_check.py <https://github.com/Will-McD/swiftlet-lightcones/blob/main/examples/snapshot_close_repeat_check.py>`_ 
 runs it for every lock and several seeds and returns a summary plot, which is shown below for the fiducial 
 FLAMINGO L1_m9 simulation:
 
@@ -262,14 +261,14 @@ FLAMINGO L1_m9 simulation:
    :align: left
    :alt: All-sky maps of the line of sight pairs found for each orientation lock, from the close repeat check example.
 
-   Summary plot output from running the example: `snapshot_close_repeat_check.py <https://github.com/Will-McD/ExtraSWIFTLightcones/blob/main/examples/snapshot_close_repeat_check.py>`_ 
+   Summary plot output from running the example: `snapshot_close_repeat_check.py <https://github.com/Will-McD/swiftlet-lightcones/blob/main/examples/snapshot_close_repeat_check.py>`_ 
    which uses the default table, which doesn't allow for replicas of the same cell in adjacent tiles to be in contact.
    The all-sky maps show the location of the **line of sight pairs** relative to the observer, for ``orientation_lock`` 
    with ``orientation_seed=13``, purposefully selected for this example to show multiple pairs for each 
    ``orientation_lock``.
 
 The :ref:`figure <fig-pairs-on-sky>` below, made with the example `snapshot_close_repeat_map.py
-<https://github.com/Will-McD/ExtraSWIFTLightcones/blob/main/examples/snapshot_close_repeat_map.py>`_, shows the 
+<https://github.com/Will-McD/swiftlet-lightcones/blob/main/examples/snapshot_close_repeat_map.py>`_, shows the 
 :term:`line of sight pairs <line of sight pair>` found by :func:`find_close_cell_repeats <swiftlet.repeat_check.find_close_cell_repeats>` 
 for an all-sky lightcone that covers  redshifts :math:`z=0 - 1` of the fiducial L1_m9 FLAMINGO simulation, generated 
 with each ``orientation_lock`` (``"None"``, ``"cube"`` and ``"sphere"``) and orientation table 

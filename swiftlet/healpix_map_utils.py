@@ -12,11 +12,13 @@ from . import snapshot_units as sw_units
 from .threads import limit_openmp_threads
 from .flamingo_lightcones import flamingo_shell_redshift_file
 
+__all__ = ["write_rotated_lightcone_chunks", "sum_maps", "rotate_map", "rotate_map_fast", "get_related_ipix"]
+
 
 def get_related_ipix(ipix, nside, levels, ordering="ring"):
     """
-    Returns the parent or child HEALPix pixel indices as a tuple
-    (pixel indices at the new resolution, nside of the new map).
+    Returns the parent or child HEALPix pixel indices as a tuple (pixel indices at the new resolution, nside of the new
+    map).
 
     :param  ipix:       pixel indices in the input map
     :type   ipix:       int or numpy.ndarray

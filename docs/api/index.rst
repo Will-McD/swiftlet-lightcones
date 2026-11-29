@@ -94,7 +94,7 @@ Projections and HEALPix maps
    lightcone_projections
    beam_plotting
    healpix_map_utils
-   mask_haloes
+   mask_halos
    flamingo_lightcones
 
 
@@ -109,4 +109,6 @@ Set-up and files
    
    table_files
    config
+   mpi_support
    threads
+   

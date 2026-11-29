@@ -8,12 +8,15 @@ multiples of L. The axes of each slice are exactly the tiles: their outline is t
 the objects the central line of sight passes through are shown against the distance from the observer.
 """
 
+import sys
 import numpy as np
 import matplotlib as mpl
 import matplotlib.pyplot as plt
 import matplotlib.patheffects as pe
 from pathlib import Path
-from swiftlet.example_plot_settings import plot_settings
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # examples/, for plot_settings
+from plot_settings import plot_settings  # noqa: E402
 
 
 ###################################

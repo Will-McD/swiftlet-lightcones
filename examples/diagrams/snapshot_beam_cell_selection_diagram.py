@@ -14,6 +14,7 @@ We will illustrate this with a diagram of a beam that points along the x-axis, s
 cells selected for the x-z plane at y=0 and for the beams circular cross-section.
 """
 
+import sys
 import numpy as np
 import matplotlib
 
@@ -25,7 +26,9 @@ from pathlib import Path
 from astropy.cosmology import FlatLambdaCDM, z_at_value
 import astropy.units as u
 from swiftlet.snapshot_lightcone import SnapshotBeam
-from swiftlet.example_plot_settings import plot_settings
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # examples/, for plot_settings
+from plot_settings import plot_settings
 
 
 def diagram_beam(beam_vector, ang_radius_deg):

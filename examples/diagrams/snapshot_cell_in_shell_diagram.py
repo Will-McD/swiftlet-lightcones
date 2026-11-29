@@ -28,10 +28,12 @@ from mpl_toolkits.mplot3d import proj3d
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 import matplotlib.patheffects as pe
 from pathlib import Path
-from swiftlet.example_plot_settings import plot_settings, cmap_MCG
 from swiftlet.simulation_suites import Simulation
 from swiftlet import snapshot_orientation as so
 from swiftlet.snapshot_lightcone import TILE_HASH_PRIMES, TILE_HASH_SEED_PRIME
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # examples/, for plot_settings
+from plot_settings import plot_settings, cmap_MCG  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from snapshot_redshift_shells_diagram import snapshot_shells  # noqa: E402

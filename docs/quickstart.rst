@@ -34,7 +34,7 @@ being built from. All the information on where to find a simultions snapshots, :
 and the output redshifts is handled by a :class:`Simulation <swiftlet.simulation_suites.Simulation>` object. 
 
 For now, we will not worry about the internal structure of the beam, we will use the default :term:`orientation table` 
-(see:doc:`user_guide/orientation_tables`) and no :term:`orientation lock`, as the beam is not wider than the side length 
+(see :doc:`user_guide/orientation_tables`) and no :term:`orientation lock`, as the beam is not wider than the side length 
 of a snapshot box (see :doc:`user_guide/orientation`). 
 
 For further reading on defining a lightcone see :ref:`Defining a lightcone <define-lightcone>`.
@@ -58,9 +58,10 @@ For further reading on defining a lightcone see :ref:`Defining a lightcone <defi
     )
 
 
-.. Hint::
-    **With the simulation on disk**, e.g. on COSMA, make the :class:`Simulation <swiftlet.simulation_suites.Simulation>`
-    from its directory instead, and everything below is the same:
+.. Note::
+    **If the simulation is stored on disk** you should point the 
+    :class:`Simulation <swiftlet.simulation_suites.Simulation>` to that directory instead of reading the data remotley 
+    with hdfstream:
 
     .. code-block:: python
 
@@ -124,7 +125,7 @@ catalogues, and then store the selected central haloes in HDF5 files with one fi
 
     snap_nr = halos["Lightcone/SnapshotNumber"].value.astype(int)
     soap_index = halos["InputHalos/SOAPIndex"].value.astype(int)
-    numb_haloes = len(soap_index)
+    numb_halos = len(soap_index)
     
     # iterate through snapshots haloes are from 
     for snap in np.unique(snap_nr):
@@ -168,7 +169,7 @@ the same as any of FLAMINGO's halo lightcones.
         "InputHalos/IsCentral",
         "InputHalos/HaloCatalogueIndex"
         ] 
-    haloes = halo_file.read_halos(read_properties)
+    halos = halo_file.read_halos(read_properties)
 
 
 .. _build-part-lightcone:

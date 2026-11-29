@@ -43,6 +43,20 @@ from pathlib import Path
 from . import snapshot_redshifts
 
 
+__all__ = [
+    "Simulation",
+    "SimulationSuite",
+    "suite_for_label",
+    "add_suite",
+    "read_suite_file",
+    "write_suite_file",
+    "read_output_list",
+    "write_output_list",
+    "output_redshifts",
+    "FLAMINGO",
+    "COLIBRE",
+]
+
 # every swift sim needs, use for redshifts of each snapshot
 OUTPUT_LIST_NAME = "output_list.txt"
 
@@ -539,8 +553,7 @@ def add_suite(suite):
     """
     Add a simulation suite to the suites SWIFTLET knows, so its simulations are found from their labels.
 
-    It replaces a suite of the same name. For this Python session only: to keep a suite, write it with
-    write_suite_file into a directory of SWIFTLET_SUITES_DIR.
+    Replaces a suite of the same name for this python session.
 
     Returns the SimulationSuite added.
 
@@ -569,7 +582,7 @@ COLIBRE = SUITES["colibre"]
 
 def get_suite(suite):
     """
-    Returns the SimulationSuite of a suite SWIFTLET knows (e.g. "flamingo" or "colibre"), see SUITES.
+    Returns the SimulationSuite of a suite SWIFTLET knows (e.g. "flamingo" or "colibre"), see Suites.
 
     :param  suite:  name of the suite, or a SimulationSuite
     :type   suite:  str or SimulationSuite

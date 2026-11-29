@@ -13,6 +13,23 @@ import functools
 import numpy as np
 from .threads import limit_numba_threads
 
+__all__ = [
+    "default_orientation_tables",
+    "read_orientation_tables",
+    "write_orientation_tables",
+    "generate_orientation_tables",
+    "check_orientation_tables",
+    "orientation_tables_fingerprint",
+    "check_neighbouring_tiles",
+    "NeighbourTileReport",
+    "generate_clash_free_tables",
+    "tables_are_clash_free",
+    "cell_shifts_in_cells",
+    "observer_corner_and_shift",
+    "INSTALLED_ORIENTATION_TABLES",
+    "DEFAULT_ORIENTATION_TABLE",
+]
+
 try:
     from numba import njit, prange
 
@@ -406,8 +423,8 @@ def _installed_orientation_tables(name):
 
 def default_orientation_tables(name=DEFAULT_ORIENTATION_TABLE):
     """
-    Returns the default orientation tables (DEFAULT_ORIENTATION_TABLE), that are installed with SWIFTLET and reverted to
-      when no orientation table is given.
+    Returns the default orientation tables that are installed with SWIFTLET and reverted to when no orientation table is
+    given.
 
     :param  name:   name of the installed tables, one of INSTALLED_ORIENTATION_TABLES
     :type   name:   str

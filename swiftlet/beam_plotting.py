@@ -16,9 +16,10 @@ import matplotlib.patheffects as path_effects
 from matplotlib.patches import Polygon
 from .snapshot_cosmology import as_astropy_cosmology
 
+__all__ = ["BeamPlot", "plot_beam_on_sky", "sky_coordinates", "beam_sky_outline", "square_beam_sky_outline"]
+
+
 # simple rounding functions
-
-
 def round_down_10(x):
     """
     Round down to the nearest multiple of 10.
@@ -481,11 +482,11 @@ class BeamPlot:
                                     inner arc (0) to the outer arc (1), see :func:`add_wedge`
         :type   title_radius:       list of float
         :param  norms:              colour normalisation of each segment of the beam: "log", "linear" or a
-                                    matplotlib.colors.Normalize (see colour_norm), if None, all are "log"
+                                    matplotlib.colors.Normalize, if None, all are "log"
         :type   norms:              list
         :param  outline_kwargs:     keyword arguments of an outline of the whole beam drawn over the wedges, so the
                                     outer edges can be styled differently from the lines between the wedges. Same
-                                    keys and defaults as wedge_kwargs (see :func:`wedge_style`). If None, no outline
+                                    keys and defaults as wedge_kwargs (``wedge_style``). If None, no outline
                                     is drawn
         :type   outline_kwargs:     dict
         :param  \*\*kwargs:         all additional arguments to be passed onto the :func:`add_wedge` and
@@ -689,7 +690,7 @@ class BeamPlot:
                                                 the inner arc (0, rmin) to the outer arc (1, rmax).
         :type   title_radius:               float
         :param  norm:                       colour normalisation, "log", "linear" or a
-                                            matplotlib.colors.Normalize, see :func:`colour_norm`
+                                            matplotlib.colors.Normalize.
         :type   norm:                       str or matplotlib.colors.Normalize
         :param  interpolation:              matplotlib imshow interpolation of the image, (e.g. "nearest")
         :type   interpolation:              str

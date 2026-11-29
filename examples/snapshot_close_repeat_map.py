@@ -20,6 +20,7 @@ import numpy as np
 from swiftlet.simulation_suites import Simulation
 from swiftlet.repeat_check import find_close_cell_repeats, CloseRepeatWarning
 from swiftlet.beam_plotting import plot_beam_on_sky
+from plot_settings import plot_settings
 import unyt
 
 # plotting packages
@@ -33,7 +34,7 @@ from matplotlib.colors import Normalize  # noqa: E402
 import matplotlib.patheffects as pe
 import cmasher as cmr  # noqa: E402
 
-sys.path.insert(0, str(Path(__file__).resolve().parents))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # examples/, for snapshot_close_repeat_check
 from snapshot_close_repeat_check import beam_outline, fake_simulation, new_lightcone  # noqa: E402
 
 

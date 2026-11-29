@@ -6,7 +6,7 @@ snapshots.
 1.  Find a halo in FLAMINGO's halo lightcone. Find a halo in a shell of a lightcone, with M200c closest to a target
     mass, within the circular beam drawn on the sky.
 
-2.  Find the position of FLAMINGO's observer in the snapshot box, given by --observer_position, otherwise it is either
+2.  Find the position of FLAMINGO's observer in the snapshot box, given by --observer_position, otherwise it is
     read from pre-defined tables of observer positions.
 
 3.  Build a SnapshotBeam pointing at the selected halo and the observer is positioned at FLAMINGO's observer position.
@@ -32,7 +32,7 @@ Notes:
         hdfstream, or from local directories if the --local argument is given.
     2.  SnapshotBeam reads the snapshots and SOAP catalogues from the local FLAMINGO directories
     3.  The halo and map readers come from map_zoom_on_halo.py, and the smoothing and zoom helpers from
-        snapshot_beam_zoom_on_haloes.py, in this directory.
+        snapshot_beam_zoom_on_halos.py, in this directory.
 """
 
 import argparse
@@ -51,21 +51,22 @@ from matplotlib.colors import LogNorm
 from matplotlib.ticker import NullFormatter
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from snapshot_beam_zoom_on_haloes import (
+from snapshot_beam_zoom_on_halos import (
     bin_particles,
     comoving_distance_to_redshift,
     draw_scale_bar,
     gnomonic_zoom,
     smooth_weighted_particles,
 )
-from swiftlet.example_plot_settings import plot_settings
+from plot_settings import plot_settings
 from swiftlet.flamingo_lightcones import flamingo_shell_redshift_file
 from swiftlet.simulation_suites import Simulation
 from swiftlet.snapshot_cosmology import SnapshotCosmology
 from swiftlet.snapshot_lightcone import SnapshotBeam
 from swiftlet.snapshot_orientation import observer_corner_and_shift
 from swiftlet.snapshot_units import drop_a_from_comoving_property
-from swiftlet.soap_reader import comoving, read_soap_selected_rows
+from swiftlet.soap_reader import read_soap_selected_rows
+
 
 # the maps compared: the FLAMINGO map name, the particle type and how SWIFTLET's particles are added to the map
 MAPS = {
@@ -122,7 +123,7 @@ def comoving_mpc(values):
     return np.asarray(values.to_value("Mpc"))
 
 
-def flamingo_haloes_in_shell(halo_format, soap_format, shell_z, snapshots, vector, radius, remote_dir, min_mass):
+def flamingo_halos_in_shell(halo_format, soap_format, shell_z, snapshots, vector, radius, remote_dir, min_mass):
     """
     Read the haloes of FLAMINGO's halo lightcone in a shell and within an angular radius of a direction.
 
@@ -174,10 +175,10 @@ def flamingo_haloes_in_shell(halo_format, soap_format, shell_z, snapshots, vecto
         except Exception as error:  # e.g. no halo lightcone file for this snapshot
             print(f"\tsnapshot {snap_nr}: no halo lightcone file ({error})")
             continue
-        haloes = halo_file.read_halos_in_radius(vector, radius, names)
-        centre = comoving_mpc(haloes["Lightcone/HaloCentre"])
-        redshift = np.asarray(haloes["Lightcone/Redshift"].value)
-        mass = haloes["SO/200_crit/TotalMass"].to_value("Msun")
+        halos = halo_file.read_halos_in_radius(vector, radius, names)
+        centre = comoving_mpc(halos["Lightcone/HaloCentre"])
+        redshift = np.asarray(halos["Lightcone/Redshift"].value)
+        mass = halos["SO/200_crit/TotalMass"].to_value("Msun")
         # read_halos_in_radius reads whole index pixels, so also cut on the angle
         cos_offset = centre @ vector / np.linalg.norm(centre, axis=1)
         keep = (redshift > shell_z[0]) & (redshift <= shell_z[1]) & (mass >= min_mass) & (cos_offset >= np.cos(radius))
@@ -185,21 +186,21 @@ def flamingo_haloes_in_shell(halo_format, soap_format, shell_z, snapshots, vecto
         found.append(
             {
                 "LightconeCentre": centre[keep],
-                "SnapshotCentre": comoving_mpc(haloes["InputHalos/HaloCentre"])[keep],
+                "SnapshotCentre": comoving_mpc(halos["InputHalos/HaloCentre"])[keep],
                 "Redshift": redshift[keep],
                 "M200c": mass[keep],
-                "R200c": comoving_mpc(haloes["SO/200_crit/SORadius"])[keep],
+                "R200c": comoving_mpc(halos["SO/200_crit/SORadius"])[keep],
                 "SnapshotNumber": np.full(np.count_nonzero(keep), int(snap_nr)),
-                "HaloCatalogueIndex": np.asarray(haloes["InputHalos/HaloCatalogueIndex"].value, dtype=np.int64)[keep],
+                "HaloCatalogueIndex": np.asarray(halos["InputHalos/HaloCatalogueIndex"].value, dtype=np.int64)[keep],
             }
         )
         print(f"\tsnapshot {snap_nr}: {np.count_nonzero(keep)} haloes in the shell and search radius")
 
-    found = [haloes for haloes in found if len(haloes["Redshift"])]
+    found = [halos for halos in found if len(halos["Redshift"])]
     if not found:
         raise FileNotFoundError("no haloes found in the shell: try a larger search radius or a smaller minimum mass")
 
-    return {name: np.concatenate([haloes[name] for haloes in found]) for name in found[0]}
+    return {name: np.concatenate([halos[name] for halos in found]) for name in found[0]}
 
 
 def snapshot_box_and_cell_size(simulation):
@@ -359,7 +360,7 @@ def swiftlet_shell(
         particle_types=sorted({settings["ptype"] for settings in MAPS.values()}),
     )
 
-    haloes = beam.place_halos_in_shell(tuple(wide_z), halo_format=soap_format)
+    halos = beam.place_halos_in_shell(tuple(wide_z), halo_format=soap_format)
 
     shift = -offset  # corner - observer position
 
@@ -368,21 +369,21 @@ def swiftlet_shell(
             data["Coordinates"] = data["Coordinates"] + unyt.unyt_array(shift, "Mpc")
         cut_to_shell(data, "Coordinates", distance_range)
 
-    haloes["Lightcone/HaloCentre"] = haloes["Lightcone/HaloCentre"] + unyt.unyt_array(shift, "Mpc")
+    halos["Lightcone/HaloCentre"] = halos["Lightcone/HaloCentre"] + unyt.unyt_array(shift, "Mpc")
 
-    cut_to_shell(haloes, "Lightcone/HaloCentre", distance_range)
+    cut_to_shell(halos, "Lightcone/HaloCentre", distance_range)
 
-    return particles, haloes, beam, shift
+    return particles, halos, beam, shift
 
 
-def swiftlet_halo_properties(haloes, soap_format):
+def swiftlet_halo_properties(halos, soap_format):
     """
     Look up M200c and R200c of the SWIFTLET haloes in the SOAP catalogues of their snapshots.
 
     Returns a tuple (M200c [Msun], R200c [cMpc]), one value per halo.
     """
-    snap_nr = haloes["Lightcone/SnapshotNumber"].value.astype(int)
-    rows = haloes["InputHalos/SOAPIndex"].value.astype(np.int64)
+    snap_nr = halos["Lightcone/SnapshotNumber"].value.astype(int)
+    rows = halos["InputHalos/SOAPIndex"].value.astype(np.int64)
     mass, radius = np.zeros(len(rows)), np.zeros(len(rows))
     for snapshot in np.unique(snap_nr):
         of_snapshot = np.flatnonzero(snap_nr == snapshot)
@@ -395,12 +396,12 @@ def swiftlet_halo_properties(haloes, soap_format):
             soap_format.format(snap_nr=int(snapshot)), ["SO/200_crit/TotalMass", "SO/200_crit/SORadius"], unique_rows
         )
         mass[of_snapshot] = soap["SO/200_crit/TotalMass"].to_value("Msun")[row_of_halo]
-        radius[of_snapshot] = comoving(soap["SO/200_crit/SORadius"]).to_value("Mpc")[row_of_halo]
+        radius[of_snapshot] = drop_a_from_comoving_property(soap["SO/200_crit/SORadius"]).to_value("Mpc")[row_of_halo]
 
     return mass, radius
 
 
-def find_same_halo(haloes, snap_nr, catalogue_index, lightcone_centre):
+def find_same_halo(halos, snap_nr, catalogue_index, lightcone_centre):
     """
     Find a halo in FLAMINGO and SWIFTLET halo lightcones.
 
@@ -409,8 +410,8 @@ def find_same_halo(haloes, snap_nr, catalogue_index, lightcone_centre):
 
     Returns its row in the haloes, or None if no halo of that snapshot and index was placed.
 
-    :param  haloes:             haloes placed by SnapshotLightcone.place_halos_in_shell
-    :type   haloes:             LightconeOutput
+    :param  halos:             halos placed by SnapshotLightcone.place_halos_in_shell
+    :type   halos:             LightconeOutput
     :param  snap_nr:            the halo's snapshot
     :type   snap_nr:            int
     :param  catalogue_index:    the halo's HaloCatalogueIndex
@@ -419,12 +420,12 @@ def find_same_halo(haloes, snap_nr, catalogue_index, lightcone_centre):
     :type   lightcone_centre:   numpy.ndarray
     """
     same = np.flatnonzero(
-        (haloes["Lightcone/SnapshotNumber"].value.astype(int) == int(snap_nr))
-        & (haloes["InputHalos/HaloCatalogueIndex"].value.astype(np.int64) == int(catalogue_index))
+        (halos["Lightcone/SnapshotNumber"].value.astype(int) == int(snap_nr))
+        & (halos["InputHalos/HaloCatalogueIndex"].value.astype(np.int64) == int(catalogue_index))
     )
     if len(same) == 0:
         return None
-    centres = haloes["Lightcone/HaloCentre"].to_value("Mpc")[same]
+    centres = halos["Lightcone/HaloCentre"].to_value("Mpc")[same]
     return int(same[np.argmin(np.linalg.norm(centres - lightcone_centre, axis=1))])
 
 
@@ -488,7 +489,7 @@ def flamingo_maps(shell, nside, pixels, distance):
     return maps
 
 
-def plot_comparison(zooms, haloes, halo, output_filename, percentiles=(1.0, 99.9)):
+def plot_comparison(zooms, halos, halo, output_filename, percentiles=(1.0, 99.9)):
     """
     Plot FLAMINGO's zooms (top row) and SWIFTLET's (bottom row), a column for each map of MAPS sharing a colour scale.
 
@@ -497,8 +498,8 @@ def plot_comparison(zooms, haloes, halo, output_filename, percentiles=(1.0, 99.9
 
     :param  zooms:              {"FLAMINGO": {map name: (image, extent)}, "SWIFTLET": {...}}
     :type   zooms:              dict
-    :param  haloes:             {"FLAMINGO": (centres [Mpc], R200c [Mpc]), "SWIFTLET": (...)}, the haloes to draw
-    :type   haloes:             dict
+    :param  halos:             {"FLAMINGO": (centres [Mpc], R200c [Mpc]), "SWIFTLET": (...)}, the haloes to draw
+    :type   halos:             dict
     :param  halo:               the halo zoomed on: "LightconeCentre" [Mpc], "R200c" [Mpc], "label"
     :type   halo:               dict
     :param  output_filename:    path to write the plot to
@@ -545,7 +546,7 @@ def plot_comparison(zooms, haloes, halo, output_filename, percentiles=(1.0, 99.9
             )
 
             # the haloes of both lightcones, R200c
-            for lightcone, (centres, radii) in haloes.items():
+            for lightcone, (centres, radii) in halos.items():
                 style = halo_style.get(lightcone, {"color": "white", "ls": ":"})
 
                 for i, ((x, y), r200c) in enumerate(zip(on_image(centres) if len(centres) else [], radii)):
@@ -554,7 +555,7 @@ def plot_comparison(zooms, haloes, halo, output_filename, percentiles=(1.0, 99.9
                         y + r200c * np.sin(theta),
                         lw=0.7,
                         alpha=0.9,
-                        label=f"{lightcone} haloes" if i == 0 and r == 0 and col == 0 else None,
+                        label=f"{lightcone} halos" if i == 0 and r == 0 and col == 0 else None,
                         **style,
                     )
 
@@ -685,7 +686,7 @@ if __name__ == "__main__":
 
     print(f"\nshell {args.shell_nr}: {shell_z[0]:.4f} < z <= {shell_z[1]:.4f}, halo lightcone files of {snapshots}")
 
-    candidates = flamingo_haloes_in_shell(
+    candidates = flamingo_halos_in_shell(
         halo_format,
         flamingo_soap_format,
         shell_z,
@@ -730,7 +731,7 @@ if __name__ == "__main__":
     zoom_angle = args.zoom_npix * hp.nside2resol(args.nside)  # [rad]
     halo_vector = halo["LightconeCentre"] / halo_distance
 
-    particles, swiftlet_haloes, beam, shift = swiftlet_shell(
+    particles, swiftlet_halos, beam, shift = swiftlet_shell(
         simulation,
         cosmo,
         halo_vector,
@@ -748,7 +749,7 @@ if __name__ == "__main__":
         f"{np.round(shift, 3)} Mpc into FLAMINGO's frame"
     )
 
-    row = find_same_halo(swiftlet_haloes, halo["SnapshotNumber"], halo["HaloCatalogueIndex"], halo["LightconeCentre"])
+    row = find_same_halo(swiftlet_halos, halo["SnapshotNumber"], halo["HaloCatalogueIndex"], halo["LightconeCentre"])
 
     if row is None:
         print(
@@ -757,7 +758,7 @@ if __name__ == "__main__":
         )
 
     else:
-        swiftlet_centre = swiftlet_haloes["Lightcone/HaloCentre"].to_value("Mpc")[row]
+        swiftlet_centre = swiftlet_halos["Lightcone/HaloCentre"].to_value("Mpc")[row]
         separation = np.linalg.norm(swiftlet_centre - halo["LightconeCentre"])
         print(
             f"\nSWIFTLET halo (same snapshot and HaloCatalogueIndex): centre {np.round(swiftlet_centre, 3)} Mpc, "
@@ -803,7 +804,7 @@ if __name__ == "__main__":
 
     min_mass = 10 ** (args.log_mass - 1.0)  # allow for identification of haloes within 1 dex
 
-    near = flamingo_haloes_in_shell(
+    near = flamingo_halos_in_shell(
         halo_format,
         flamingo_soap_format,
         shell_z,
@@ -816,9 +817,9 @@ if __name__ == "__main__":
 
     inside = in_zoom(near["LightconeCentre"])
     flamingo_in_zoom = (near["LightconeCentre"][inside], near["R200c"][inside])
-    swiftlet_centres = swiftlet_haloes["Lightcone/HaloCentre"].to_value("Mpc")
+    swiftlet_centres = swiftlet_halos["Lightcone/HaloCentre"].to_value("Mpc")
 
-    swiftlet_m200c, swiftlet_r200c = swiftlet_halo_properties(swiftlet_haloes, simulation.soap_format)
+    swiftlet_m200c, swiftlet_r200c = swiftlet_halo_properties(swiftlet_halos, simulation.soap_format)
     keep = in_zoom(swiftlet_centres) & (swiftlet_m200c >= min_mass)
     swiftlet_in_zoom = (swiftlet_centres[keep], swiftlet_r200c[keep])
 

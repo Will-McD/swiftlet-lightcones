@@ -1,34 +1,147 @@
 #!/bin/env python
 """Read SOAP halo catalogues , on disk or remotely with hdfstream."""
 
-import builtins
+import warnings
 from collections.abc import Iterator
 import numpy as np
 import unyt
-import virgo.formats.swift as virgo_swift
+import unyt.dimensions as dim
 from .hdf5stream_reader import open_file, read_slices
+from .snapshot_units import drop_a_from_comoving_property
+
+__all__ = [
+    "read_soap_rows",
+    "read_soap_in_chunks",
+    "read_soap_selected_rows",
+    "select_soap_rows",
+    "soap_catalogue_length",
+]
+
+# The units of SOAP properties, soap_unit_registry and soap_units_from_attributes, are adapted from virgo.formats.swift
+# of virgodc (J. Helly, https://github.com/jchelly/VirgoDC, GPLv3), so reading SOAP catalogues doesn't need virgodc,
+# and its dependency on mpi4py.
+# virgodc is licensed under the GNU GPL version 3, so these two SOAP functions are GPL-3.0-only, while the rest of
+# SWIFTLET is GPL-3.0-or-later.
+#
 
 
-# FORCE A PATCH FOR VIRGODC WITH NUMPY>2.4
-# unknown when raised issue will be corrected with virgodc and cannot revert to numpy<2.4
-# implement an intermediate patch for virgodc float values with soap catalogues.
-def _float(value):
+def _attribute_float(value):
     """
-    float() that also accepts one-element arrays, as numpy < 2.4 did.
+    Returns an HDF5 attribute, a number or a one-element array, as a float.
 
-    virgo.formats.swift (virgodc <= 1.0.5) calls float() on the one-element array attributes of SWIFT and SOAP
-    files to build their units, which numpy >= 2.4 refuses, so lightcone_io's SOAPCatalogue cannot read SOAP
-    catalogues. Used as float inside virgo.formats.swift only, until virgodc is fixed.
-
-    :param  value:  number or one-element array
+    :param  value:  attribute value
     :type   value:  float or numpy.ndarray
     """
-    if np.size(value) == 1:
-        return builtins.float(np.asarray(value).reshape(-1)[0])
-    return builtins.float(value)
+    return float(np.asarray(value).reshape(-1)[0])
 
 
-virgo_swift.float = _float
+def soap_unit_registry(infile):
+    """
+    Returns the unit registry of a SOAP catalogue (or SWIFT snapshot), as SOAP builds its units.
+
+    The registry's base units are the snapshot's units (snap_length, snap_mass, snap_time, snap_temperature,
+    snap_angle and snap_current), with the expansion factor (a) and h as dimensionless units, and swift_mpc,
+    swift_msun and newton_G.
+
+    Directly adapted from virgo.formats.swift.soap_unit_registry_from_snapshot of virgodc
+    (J. Helly, https://github.com/jchelly/VirgoDC), see commented lines at top of the file.
+
+    :param  infile: open SOAP catalogue or snapshot, on disk or remote
+    :type   infile: h5py.File
+    """
+    constants = infile["PhysicalConstants/CGS"].attrs
+    cosmology = infile["Cosmology"].attrs
+
+    registry = unyt.unit_registry.UnitRegistry()
+    for group_name, prefix in (("Units", "snap"), ("InternalCodeUnits", "code")):
+        if group_name in infile:
+            cgs = {name: _attribute_float(value) for name, value in infile[group_name].attrs.items()}
+            unyt.define_unit(f"{prefix}_length", cgs["Unit length in cgs (U_L)"] * unyt.cm, registry=registry)
+            unyt.define_unit(f"{prefix}_mass", cgs["Unit mass in cgs (U_M)"] * unyt.g, registry=registry)
+            unyt.define_unit(f"{prefix}_time", cgs["Unit time in cgs (U_t)"] * unyt.s, registry=registry)
+            unyt.define_unit(f"{prefix}_temperature", cgs["Unit temperature in cgs (U_T)"] * unyt.K, registry=registry)
+            unyt.define_unit(f"{prefix}_angle", 1.0 * unyt.rad, registry=registry)
+            unyt.define_unit(f"{prefix}_current", cgs["Unit current in cgs (U_I)"] * unyt.A, registry=registry)
+    unyt.define_unit(
+        "a", unyt.unyt_quantity(_attribute_float(cosmology["Scale-factor"])), dim.dimensionless, registry=registry
+    )
+    unyt.define_unit("h", unyt.unyt_quantity(_attribute_float(cosmology["h"])), dim.dimensionless, registry=registry)
+
+    # a registry with the snapshot units
+    unit_system = unyt.UnitSystem(
+        "snap_units",
+        *(unyt.Unit(f"snap_{name}", registry=registry) for name in ("length", "mass", "time", "temperature")),
+        unyt.Unit("snap_angle", registry=registry),
+        unyt.Unit("snap_current", registry=registry),
+        registry=registry,
+    )
+    registry = unyt.unit_registry.UnitRegistry(lut=registry.lut, unit_system=unit_system)
+
+    # define additional units,
+    # not used in swiftlet but kept for compatibility with other swift post-processing packages.
+    unyt.define_unit("swift_mpc", 1.0e6 * _attribute_float(constants["parsec"]) * unyt.cm, registry=registry)
+    unyt.define_unit("swift_msun", _attribute_float(constants["solar_mass"]) * unyt.g, registry=registry)
+    unyt.define_unit(
+        "newton_G", _attribute_float(constants["newton_G"]) * unyt.cm**3 / unyt.g / unyt.s**2, registry=registry
+    )
+
+    return registry
+
+
+def soap_units_from_attributes(attrs, registry):
+    """
+    Returns the unyt units of a SOAP property from the dataset's attributes.
+
+    The units are the powers of the base units, a and h given by the attributes, times the factor that makes their
+    conversion to CGS that of the attributes, if it differs (SOAP units need not be powers of the base units).
+
+    Directly adapted from virgo.formats.swift.soap_units_from_attributes of virgodc
+    (J. Helly, https://github.com/jchelly/VirgoDC), see commented lines at top of the file.
+
+    :param  attrs:      the dataset's attributes (its h5py attrs, or a dict of them)
+    :type   attrs:      dict
+    :param  registry:   the catalogue's unit registry, from soap_unit_registry
+    :type   registry:   unyt.unit_registry.UnitRegistry
+    """
+    base = registry.unit_system.base_units  # base units
+    unit = unyt.dimensionless  # dimless units to apply to each attr
+
+    # get exponents and the base units
+    powers_units = [
+        (unyt.Unit(base[dimension], registry=registry), _attribute_float(attrs[f"U_{symbol} exponent"]))
+        for symbol, dimension in (
+            ("I", dim.current_mks),
+            ("L", dim.length),
+            ("M", dim.mass),
+            ("T", dim.temperature),
+            ("t", dim.time),
+        )
+    ]
+    powers_units.append((unyt.Unit("a", registry=registry), _attribute_float(attrs["a-scale exponent"])))
+    powers_units.append((unyt.Unit("h", registry=registry), _attribute_float(attrs["h-scale exponent"])))
+
+    # apply exponents to each base unit
+    for base_unit, exponent in powers_units:
+        if exponent != 0.0:
+            power = base_unit if exponent == 1.0 else base_unit**exponent
+            unit = power if unit is unyt.dimensionless else unit * power
+
+    unit = unyt.Unit(unit, registry=registry)  # add to unyt register
+
+    try:
+        cgs_from_attrs = _attribute_float(
+            attrs["Conversion factor to physical CGS (including cosmological corrections)"]
+        )
+    except KeyError:
+        cgs_from_attrs = _attribute_float(attrs["Conversion factor to CGS (including cosmological corrections)"])
+
+    # conversion factors
+    factor = cgs_from_attrs / float((1.0 * unit).in_cgs().value)
+
+    if np.isclose(factor, 1.0, atol=0.0, rtol=1.0e-9):
+        return unit
+
+    return unit * factor
 
 
 def _soap_datasets(infile, property_names):
@@ -42,34 +155,15 @@ def _soap_datasets(infile, property_names):
     :param  property_names: names of the datasets, e.g. "InputHalos/HaloCentre"
     :type   property_names: list of str
     """
-    registry = virgo_swift.soap_unit_registry_from_snapshot(infile)
+    registry = soap_unit_registry(infile)
     datasets = {name: infile[name] for name in property_names}
-    units = {
-        name: virgo_swift.soap_units_from_attributes(dataset.attrs, registry) for name, dataset in datasets.items()
-    }
+    units = {name: soap_units_from_attributes(dataset.attrs, registry) for name, dataset in datasets.items()}
+
     nr_rows = {dataset.shape[0] for dataset in datasets.values()}
     if len(nr_rows) != 1:
         raise ValueError(f"{getattr(infile, 'filename', infile)}: {property_names} have different numbers of rows")
 
     return registry, datasets, units, nr_rows.pop()
-
-
-def comoving(arr):
-    """
-    Remove scale factor 'a' from comoving properties unit expression.
-
-    Drop the expansion factor 'a' from the units of a SOAP property without changing its values, e.g. lengths in
-    a*snap_length become comoving snap_length. Properties without a in their units are returned as they are.
-
-    :param  arr:    property read from a SOAP catalogue
-    :type   arr:    unyt.array.unyt_array
-    """
-    expr = arr.units.expr
-    a_symbols = [symbol for symbol in expr.free_symbols if str(symbol) == "a"]
-    if not a_symbols:
-        return arr
-    apply_units = unyt.Unit(expr.subs(a_symbols[0], 1), registry=arr.units.registry)
-    return unyt.unyt_array(arr.value, apply_units)
 
 
 def soap_catalogue_length(filename, property_name="InputHalos/HaloCatalogueIndex", remote=None):
@@ -240,7 +334,7 @@ def select_soap_rows(filename, select_name, select, property_names, chunk_size=2
     """
     # build list of row starting points to slice catalogue with.
     rows = [
-        start + np.flatnonzero(select(comoving(chunk[select_name])))
+        start + np.flatnonzero(select(drop_a_from_comoving_property(chunk[select_name])))
         for start, chunk in read_soap_in_chunks(filename, [select_name], chunk_size, remote=remote)
     ]
 
@@ -248,7 +342,7 @@ def select_soap_rows(filename, select_name, select, property_names, chunk_size=2
     found = read_soap_selected_rows(filename, list(dict.fromkeys([select_name, *property_names])), rows, remote=remote)
 
     if units is not None:
-        found = {name: comoving(values).to_value(units[name]) for name, values in found.items()}
+        found = {name: drop_a_from_comoving_property(values).to_value(units[name]) for name, values in found.items()}
 
     found["row"] = rows
 

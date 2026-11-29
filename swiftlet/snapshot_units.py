@@ -5,6 +5,8 @@ import numpy as np
 import unyt
 import unyt.dimensions as dim
 
+__all__ = ["apply_expected_units", "units_from_attributes", "drop_a_from_comoving_property"]
+
 
 def apply_expected_units(x, expected_units):
     """
@@ -263,30 +265,26 @@ def attributes_from_units(units, physical, a_exponent):
 
 def drop_a_from_comoving_property(arr):
     """
-    Drop the `a` factor from the units of a comoving property (lengths, densities, areas, volumes and pressures)
+    Drop the `a` factor from the units of a comoving property (e.g. lengths, densities, areas, volumes and pressures)
     without changing the value.
 
-    Coordinates in the lightcone are comoving but the expansion factor varies so it cannot be explicitly included in
-    the units as done with snapshots, e.g. lengths in units of a*snap_length are reinterpreted as just snap_length.
+    Positions in a lightcone are comoving, but each has its own expansion factor, so ``a`` cannot stay in their units as
+    it does in a snapshot's or SOAP catalogue's: e.g. lengths in units of a*snap_length become snap_length. Any power of
+    ``a`` is dropped (lengths, areas, volumes, densities, number densities, pressures, ...), and other factors such as
+    ``h`` are kept. An array without ``a`` in its units is returned as it is.
 
     Returns the input array with updated units.
 
-    :param  arr:    comoving property in snapshot units
+    :param  arr:    comoving property, read from a snapshot or a SOAP catalogue
     :type   arr:    unyt.array.unyt_array
     """
     reg = arr.units.registry
 
     unit_str = str(arr.units)
-    if unit_str == "a*snap_length":  # lengths
-        target = "snap_length"
-    elif unit_str == "snap_mass/(a**3*snap_length**3)":  # densities
-        target = "snap_mass/(snap_length**3)"
-    elif unit_str == "a**2*snap_length**2":  # areas
-        target = "snap_length**2"
-    elif unit_str == "a**3*snap_length**3":  # volumes
-        target = "snap_length**3"
-    elif unit_str == "snap_mass/(a**5*snap_length*snap_time**2)":  # pressures
-        target = "snap_mass/(snap_length*snap_time**2)"
-    else:
-        raise ValueError(f"drop_a_from_comoving_property: unrecognised comoving units '{unit_str}'")
-    return arr.value * unyt.Unit(target, registry=reg)
+
+    expr = arr.units.expr
+    a_symbols = [symbol for symbol in expr.free_symbols if str(symbol) == "a"]
+    if not a_symbols:
+        return arr
+    units = unyt.Unit(expr.subs(a_symbols[0], 1), registry=arr.units.registry)
+    return unyt.unyt_array(arr.value, units)

@@ -11,7 +11,7 @@ from pathlib import Path
 from swiftlet.snapshot_cosmology import SnapshotCosmology
 from swiftlet.snapshot_lightcone import SnapshotSquareBeam
 from swiftlet.simulation_suites import Simulation
-from swiftlet.example_plot_settings import plot_settings
+from plot_settings import plot_settings
 
 # the halo search, the maps and the plot of the circular beam's example, in the same directory
 from snapshot_beam_zoom_on_haloes import (

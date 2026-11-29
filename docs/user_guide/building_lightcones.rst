@@ -308,7 +308,7 @@ same as on disk, and the same particles and haloes are placed:
 
     beam = SnapshotBeam(sim, beam_vector=(1, 2, 3), ang_radius_deg=2.0)
     particles = beam.place_snapshot_particles_in_shell((0.05, 0.15), ["Masses"], particle_types="PartType1")
-    haloes = beam.place_halos_in_shell(None, (0.05, 0.15))     # None: the simulation's own SOAP catalogues
+    halos = beam.place_halos_in_shell(None, (0.05, 0.15))     # None: the simulation's own SOAP catalogues
 
 The simulation's directory on the server is ``{box_res}/{sim_name}`` relative to the directory opened. Note that on
 the server FLAMINGOs **snapshot files are one directory deeper** (``snapshots/flamingo_0077/swift_snapshot_0077/...``).

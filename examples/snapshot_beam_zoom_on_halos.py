@@ -41,8 +41,7 @@ from swiftlet.snapshot_cosmology import SnapshotCosmology
 from swiftlet.snapshot_lightcone import SnapshotBeam
 from swiftlet.soap_reader import select_soap_rows
 from swiftlet.simulation_suites import Simulation
-from swiftlet.example_plot_settings import plot_settings
-
+from plot_settings import plot_settings, cmap_MCG
 
 # maps of each halo: the particle type, properties and how each particle is added to the map, the colour map and
 # the colour bar label
@@ -150,7 +149,7 @@ def bin_particles(part_pos, part_val, nside, selected_pix):
     return map_values
 
 
-def find_candidate_haloes(soap_format, simulation, z_max, log_mass_range, z_min=0.0):
+def find_candidate_halos(soap_format, simulation, z_max, log_mass_range, z_min=0.0):
     """
     Find the haloes with M200c in a range in the SOAP catalogues of the snapshots covering z <= z_max.
 
@@ -207,10 +206,10 @@ def find_candidate_haloes(soap_format, simulation, z_max, log_mass_range, z_min=
         print(f"\tsnapshot {snap_nr}: {len(soap['row'])} haloes in the mass range")
     if not found:
         raise FileNotFoundError(f"no SOAP catalogues found ({soap_format}) of the snapshots at z < {z_max}")
-    return {name: np.concatenate([haloes[name] for haloes in found]) for name in found[0]}
+    return {name: np.concatenate([halos[name] for halos in found]) for name in found[0]}
 
 
-def select_haloes(candidates, box_centre, cosmo, simulation, z_max, margin, n_haloes, target_log_mass, z_min=0.0):
+def select_halos(candidates, box_centre, cosmo, simulation, z_max, margin, n_halos, target_log_mass, z_min=0.0):
     """
     Choose the haloes to zoom on.
 
@@ -219,11 +218,11 @@ def select_haloes(candidates, box_centre, cosmo, simulation, z_max, margin, n_ha
     - inside the snapshot box, without crossing its faces, e.g. so SnapshotBeam shows them in tile (0, 0, 0)
     - at a distance from the box centre below z_max and above z_min
 
-    Choose the n_haloes from the candidates, that have M200c closest to the target.
+    Choose the n_halos from the candidates, that have M200c closest to the target.
 
     Returns the indices of the chosen haloes in candidates.
 
-    :param  candidates:         haloes from find_candidate_haloes
+    :param  candidates:         haloes from find_candidate_halos
     :type   candidates:         dict
     :param  box_centre:         centre of the snapshot box [Mpc]
     :type   box_centre:         np.ndarray
@@ -235,8 +234,8 @@ def select_haloes(candidates, box_centre, cosmo, simulation, z_max, margin, n_ha
     :type   z_max:              float
     :param  margin:             comoving distance [Mpc] around each halo that must also fit
     :type   margin:             np.ndarray
-    :param  n_haloes:           number of haloes to choose
-    :type   n_haloes:           int
+    :param  n_halos:           number of halos to choose
+    :type   n_halos:           int
     :param  target_log_mass:    log10(M200c / Msun) to choose the haloes closest to
     :type   target_log_mass:    float
     :param  z_min:              smallest redshift of the haloes in the SnapshotBeam
@@ -254,7 +253,7 @@ def select_haloes(candidates, box_centre, cosmo, simulation, z_max, margin, n_ha
 
     usable = np.flatnonzero(same_snapshot)
     print(f"\n{len(distance)} candidate haloes filled from their own snapshot, {len(usable)} with both")
-    if len(usable) < n_haloes:
+    if len(usable) < n_halos:
         raise ValueError(f"only {len(usable)} haloes can be used, try a wider mass range")
 
     # closest in mass first, taking one halo per snapshot before taking a second from any snapshot
@@ -264,10 +263,10 @@ def select_haloes(candidates, box_centre, cosmo, simulation, z_max, margin, n_ha
         if candidates["SnapshotNumber"][idx] not in used_snapshots:
             chosen.append(idx)
             used_snapshots.add(candidates["SnapshotNumber"][idx])
-        if len(chosen) == n_haloes:
+        if len(chosen) == n_halos:
             break
     for idx in usable:
-        if len(chosen) == n_haloes:
+        if len(chosen) == n_halos:
             break
         if idx not in chosen:
             chosen.append(idx)
@@ -439,14 +438,14 @@ def draw_scale_bar(ax, extent, distance, fraction=0.25, colour="white"):
     )
 
 
-def plot_halo_zooms(zooms, haloes, output_filename, percentiles=(1.0, 99.9), r200c_col=None):
+def plot_halo_zooms(zooms, halos, output_filename, percentiles=(1.0, 99.9), r200c_col=None):
     """
     Plot a row of zooms for each halo, a column for each map of MAPS sharing a colour scale.
 
     :param  zooms:              list, for each halo, of {map name: (image, extent)}
     :type   zooms:              list
-    :param  haloes:             list, for each halo, of {"R200c" [cMpc], "label"}
-    :type   haloes:             list
+    :param  halos:             list, for each halo, of {"R200c" [cMpc], "label"}
+    :type   halos:             list
     :param  output_filename:    path to write the plot to
     :type   output_filename:    str
     :param  percentiles:        percentiles of the pixels of each column used as the colour scale limits
@@ -473,7 +472,7 @@ def plot_halo_zooms(zooms, haloes, output_filename, percentiles=(1.0, 99.9), r20
             norm, extend = LogNorm(vmin=vmin, vmax=vmax), "min"
             cmap.set_under(cmap(0.0))
 
-        for row, (zoom, halo) in enumerate(zip(zooms, haloes)):
+        for row, (zoom, halo) in enumerate(zip(zooms, halos)):
             image, extent = zoom[map_name]
             if isinstance(norm, LogNorm):
                 # empty pixels at the bottom of the colour scale, pixels outside the zoom (NaN) in grey
@@ -524,7 +523,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--soap_dir", default=None, help="directory of the SOAP catalogues, by default <simulation>/SOAP-HBT"
     )
-    parser.add_argument("--n_haloes", type=int, default=3, help="number of haloes to zoom on")
+    parser.add_argument("--n_halos", type=int, default=3, help="number of haloes to zoom on")
     parser.add_argument("--log_mass", type=float, default=14.0, help="target log10(M200c / Msun) of the haloes")
     parser.add_argument("--log_mass_width", type=float, default=0.1, help="half width [dex] of the mass range")
     parser.add_argument("--z_max", type=float, default=0.2, help="largest redshift of the haloes")
@@ -535,7 +534,7 @@ if __name__ == "__main__":
         help="size [cMpc] of pixels at the halo, used to set the nside of each map",
     )
     parser.add_argument(
-        "--output_dir", default="./example_outputs/snapshot_beam_zoom_on_haloes", help="output directory"
+        "--output_dir", default="./example_outputs/snapshot_beam_zoom_on_halos", help="output directory"
     )
     args = parser.parse_args()
     plot_settings()
@@ -565,7 +564,7 @@ if __name__ == "__main__":
     log_mass_width = args.log_mass_width
     z_box_corner = float(comoving_distance_to_redshift(cosmo, 0.5 * np.sqrt(3.0) * boxsize))
     z_max = min(args.z_max, z_box_corner)
-    n_haloes = args.n_haloes
+    n_halos = args.n_halos
 
     # half width of the zooms and half depth of the beam around each halo, in units of R200c
     zoom_r200c = 4.0
@@ -577,7 +576,7 @@ if __name__ == "__main__":
     # Find haloes near 10^14 Msun in the snapshots
     # Get ID, centre, mass and radii of candidate haloes
     print(f"\nHaloes with M200c within {log_mass_width} dex of 10^{target_log_M200c:g} Msun, snapshots at z < {z_max}:")
-    candidates = find_candidate_haloes(
+    candidates = find_candidate_halos(
         soap_format, simulation, z_max, (target_log_M200c - log_mass_width, target_log_M200c + log_mass_width)
     )
 
@@ -586,10 +585,10 @@ if __name__ == "__main__":
     # i.e. The beam around the halo + the zoom with the wider beam around it
     zoom_radius = zoom_r200c * candidates["R200c"]
     margin = zoom_margin(candidates["R200c"], zoom_r200c, depth_r200c)
-    chosen = select_haloes(candidates, box_centre, cosmo, simulation, z_max, margin, n_haloes, target_log_M200c)
+    chosen = select_halos(candidates, box_centre, cosmo, simulation, z_max, margin, n_halos, target_log_M200c)
 
     # Make a beam that points at each halo and then place beam onto a map
-    zooms, haloes = [], []
+    zooms, halos = [], []
     for idx in chosen:
         halo = {name: values[idx] for name, values in candidates.items()}  # store ID, centre, radii and masses
         snap_nr = int(halo["SnapshotNumber"])  # halo snapshot number
@@ -670,7 +669,7 @@ if __name__ == "__main__":
         )
 
         # store halo info for plotting
-        haloes.append(
+        halos.append(
             {
                 "R200c": halo["R200c"],
                 "distance": distance,
@@ -682,7 +681,7 @@ if __name__ == "__main__":
 
     # plot a row of zooms for each halo
     output_filename = (
-        f"{args.output_dir}/snapshot_beam_zoom_on_{len(chosen)}_haloes.{simulation.box_res}.{simulation.name}.png"
+        f"{args.output_dir}/snapshot_beam_zoom_on_{len(chosen)}_halos.{simulation.box_res}.{simulation.name}.png"
     )
-    plot_halo_zooms(zooms, haloes, output_filename)
+    plot_halo_zooms(zooms, halos, output_filename)
     print(f"\nSaved as: {output_filename}")

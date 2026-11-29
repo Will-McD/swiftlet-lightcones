@@ -24,6 +24,7 @@ We repeat this for when we do and do-not re-orient the tiles:
 
 """
 
+import sys
 import tempfile
 from pathlib import Path
 import h5py
@@ -37,7 +38,9 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
-from swiftlet.example_plot_settings import plot_settings, cmap_MCG
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # examples/, for plot_settings
+from plot_settings import plot_settings, cmap_MCG  # noqa: E402
 
 ############################################################################################################
 # DEFINE GLOBAL VARIABLES FOR THE FAKE SNAPSHOTS
@@ -422,7 +425,7 @@ def place_lattice(lightcone, redshift_range, kind, halo_format):
     :type   lightcone:      SnapshotAllSky or SnapshotBeam
     :param  redshift_range: minimum and maximum redshift of the shell
     :type   redshift_range: tuple
-    :param  kind:           "particles" or "haloes"
+    :param  kind:           "particles" or "halos"
     :type   kind:           str
     :param  halo_format:    SOAP catalogue filename format, with a {snap_nr} field
     :type   halo_format:    str
@@ -435,10 +438,10 @@ def place_lattice(lightcone, redshift_range, kind, halo_format):
         snap_nr, ids, coords = particles["SnapshotNumber"], particles["ParticleIDs"], particles["Coordinates"]
     else:
         # place haloes
-        haloes = lightcone.place_halos_in_shell(redshift_range, halo_format=halo_format)
-        snap_nr = haloes["Lightcone/SnapshotNumber"]
-        ids = haloes["InputHalos/HaloCatalogueIndex"]
-        coords = haloes["Lightcone/HaloCentre"]
+        halos = lightcone.place_halos_in_shell(redshift_range, halo_format=halo_format)
+        snap_nr = halos["Lightcone/SnapshotNumber"]
+        ids = halos["InputHalos/HaloCatalogueIndex"]
+        coords = halos["Lightcone/HaloCentre"]
 
     snap_nr = np.asarray(snap_nr, dtype=int)
     ids = np.asarray(ids, dtype=int)
@@ -494,7 +497,7 @@ def lattice_check(coords, expected, boxsize=BOXSIZE, spacing=LATTICE_SPACING):
     lattice nodes that are 1) missing from the lattice or 2) incorrectly placed.
 
         - Missing:              particle or halo is expected to be in the lightcone but not found in the lightcone
-        - Incorrectly placed:   particles or haloes that are:
+        - Incorrectly placed:   particles or halos that are:
                                     a.  expected to be in the lightcone but not placed in
                                             the lightcone
                                     b.  not in the correct lattice structure
@@ -622,7 +625,7 @@ def place_cases(simulation, cosmo, halo_format, unchanged_table):
             table = unchanged_table if orientation == NOT_REORIENTED else None
 
             # repeat for particles and haloes
-            for kind in ["particles", "haloes"]:
+            for kind in ["particles", "halos"]:
                 print(f"placing the lattice as {kind}: {name}, {orientation}, orientation_lock={lock}", flush=True)
                 lightcone = new_lightcone(
                     simulation, beam_vector, lock, orientation_table=table, ang_radius_deg=ang_radius_deg
@@ -644,7 +647,7 @@ def plot_lattice_layer(placed, kind, simulation, cosmo, filename):
 
     :param  placed:     the points placed, see place_cases
     :type   placed:     dict
-    :param  kind:       "particles" or "haloes"
+    :param  kind:       "particles" or "halos"
     :type   kind:       str
     :param  simulation: the fake lattice simulation
     :type   simulation: Simulation
@@ -827,7 +830,7 @@ def plot_lattice_layer(placed, kind, simulation, cosmo, filename):
     return total_problems
 
 
-def haloes_match_particles(placed):
+def halos_match_particles(placed):
     """
     Check the haloes are placed exactly where the particles are, in every lightcone and lock, and print the result.
 
@@ -839,18 +842,18 @@ def haloes_match_particles(placed):
     all_match = True
     for name, _, _, _ in LIGHTCONES:
         for case in CASES:
-            particles, haloes = placed[name, case, "particles"], placed[name, case, "haloes"]
+            particles, halos = placed[name, case, "particles"], placed[name, case, "halos"]
             same = (
-                len(particles[2]) == len(haloes[2])
-                and np.array_equal(particles[0], haloes[0])
-                and np.array_equal(particles[1], haloes[1])
-                and np.allclose(particles[2], haloes[2], atol=1e-6)
+                len(particles[2]) == len(halos[2])
+                and np.array_equal(particles[0], halos[0])
+                and np.array_equal(particles[1], halos[1])
+                and np.allclose(particles[2], halos[2], atol=1e-6)
             )
             all_match = all_match and same
             print(
                 (
                     f"{name}, {case[0]}, orientation_lock={case[1]}:"
-                    "haloes {'match' if same else 'DO NOT match'} the particles"
+                    "halos {'match' if same else 'DO NOT match'} the particles"
                 )
             )
     return all_match
@@ -868,7 +871,7 @@ def not_reoriented_ids_correct(placed):
     """
     wrong = 0
     for name, _, _, _ in LIGHTCONES:
-        for kind in ["particles", "haloes"]:
+        for kind in ["particles", "halos"]:
             _, ids, coords = placed[name, (NOT_REORIENTED, None), kind]
             nr_wrong = not_reoriented_check(ids, coords)
             wrong += nr_wrong
@@ -903,11 +906,11 @@ def run(run_dir, output_dir):
     cosmo = SnapshotCosmology.from_simulation(simulation)  # get fak snapshot cosmology
 
     placed = place_cases(simulation, cosmo, halo_format, unchanged_table)
-    problems = 0 if haloes_match_particles(placed) else 1
+    problems = 0 if halos_match_particles(placed) else 1
     problems += not_reoriented_ids_correct(placed)
 
     # use default orientation table
-    for kind in ["particles", "haloes"]:
+    for kind in ["particles", "halos"]:
         filename = output_dir / f"lattice_{kind}.png"
         kind_problems = plot_lattice_layer(placed, kind, simulation, cosmo, filename)
         problems += kind_problems

@@ -3,11 +3,14 @@
 Draws a 3D diagram of a tile with its cells overlaid.
 """
 
+import sys
 from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.patches import Polygon
-from swiftlet.example_plot_settings import plot_settings
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # examples/, for plot_settings
+from plot_settings import plot_settings  # noqa: E402
 
 
 def view_matrix(azim_deg, elev_deg):

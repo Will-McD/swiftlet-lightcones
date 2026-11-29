@@ -26,6 +26,8 @@ from astropy.cosmology import FLRW, w0waCDM, z_at_value
 from . import snapshot_units as sw_units
 from .hdf5stream_reader import file_exists, open_file
 
+__all__ = ["SnapshotCosmology", "as_astropy_cosmology"]
+
 # snapshot files of the simulation suites: <suite>_<4 digits>.hdf5, or the files of a snapshot,
 # <suite>_<4 digits>.<file number>.hdf5
 SNAPSHOT_FILE_PATTERN = re.compile(r"^(flamingo|colibre)_(\d{4})(\.\d+)?\.hdf5$")
@@ -277,12 +279,10 @@ class SnapshotCosmology:
 
 def as_astropy_cosmology(cosmology):
     """
-    Transform to astropy cosmology object.
+    Returns the SnapshotCosmology as an astropy cosmology object.
 
     Make all cosmologies used consistently transformed to the astropy format, handle reading cosmology as done in
     LightconeIO, from either a hdf5 group or a Simulation object.
-
-    Returns an astropy cosmology.
 
     :param  cosmology:  the cosmology
     :type   cosmology:  SnapshotCosmology, astropy.cosmology.FLRW, str or os.PathLike

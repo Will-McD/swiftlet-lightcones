@@ -444,7 +444,7 @@ def test_paths_given_to_a_simulation(tmp_path):
     suite's, relative to the simulation's directory or absolute, and the suite is still taken for its labels.
     """
     snapshot_format = "outputs/snap_{snap_nr:03d}/snap_{snap_nr:03d}.{file_nr}.hdf5"
-    soap_format = str(tmp_path / "haloes" / "soap_{snap_nr:03d}.hdf5")
+    soap_format = str(tmp_path / "halos" / "soap_{snap_nr:03d}.hdf5")
     sim = Simulation.from_label(
         "L0025N0376",
         "MY_RUN",
@@ -459,7 +459,7 @@ def test_paths_given_to_a_simulation(tmp_path):
         tmp_path / "MY_RUN" / "outputs" / "snap_{snap_nr:03d}" / "snap_{snap_nr:03d}.hdf5"
     )
     assert sim.snapshot_dir == str(tmp_path / "MY_RUN" / "outputs")
-    assert sim.soap_file(5) == str(tmp_path / "haloes" / "soap_005.hdf5")
+    assert sim.soap_file(5) == str(tmp_path / "halos" / "soap_005.hdf5")
     assert sim.output_list == str(tmp_path / "MY_RUN" / "config" / "outputs.txt")
 
     # the output redshifts come from that output list

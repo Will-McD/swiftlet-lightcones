@@ -37,4 +37,5 @@ docs/_build
 **/_build
 docs/api/generated/
 tools/commands.sh
+read_counts_12420773/
 

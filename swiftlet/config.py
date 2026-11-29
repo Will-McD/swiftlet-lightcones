@@ -12,6 +12,7 @@ import os
 import sys
 import urllib.request
 
+__all__ = ["configure", "download_shell_redshifts"]
 
 # FLAMINGO lightcone shell redshift files: environment variable, file name and download URL
 FLAMINGO_DATA_URL = "https://dataweb.cosma.dur.ac.uk:8443/hdfstream/download/FLAMINGO"

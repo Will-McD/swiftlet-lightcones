@@ -25,8 +25,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from swiftlet.example_plot_settings import plot_settings
-
+from plot_settings import plot_settings
 from mpi4py import MPI
 
 comm = MPI.COMM_WORLD

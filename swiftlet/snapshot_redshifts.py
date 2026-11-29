@@ -15,6 +15,16 @@ import warnings
 import numpy as np
 from typing import NamedTuple
 
+__all__ = [
+    "redshift_edges",
+    "snapshot_at_redshift",
+    "snapshots_in_range",
+    "snapshot_redshift_range",
+    "snapshot_coverage",
+    "SnapshotCoverage",
+    "max_snapshot_spacing",
+    "MAX_SNAPSHOT_SPACING",
+]
 
 # the advised largest redshift spacing between the snapshots filling a lightcone shell.
 MAX_SNAPSHOT_SPACING = 0.1
@@ -25,13 +35,11 @@ MAX_SNAPSHOT_SPACING_ENV = "SWIFTLET_MAX_SNAPSHOT_SPACING"
 
 def max_snapshot_spacing():
     """
-    The redshift spacing between the snapshots filling a lightcone shell at which to fail.
+    Returns the maximum allowed redshift spacing between the snapshots filling a lightcone.
 
     MAX_SNAPSHOT_SPACING, unless the environment variable SWIFTLET_MAX_SNAPSHOT_SPACING is set to another
     positive number. It is read each time, so changing the variable while running takes effect from the next shell.
-    Provide a clear warning if above above MAX_SNAPSHOT_SPACING.
-
-    Returns a float.
+    Give a warning if the spacing is greater than MAX_SNAPSHOT_SPACING.
     """
     severe_warning_limit = 0.25
     value = os.environ.get(MAX_SNAPSHOT_SPACING_ENV, "").strip()
@@ -209,9 +217,8 @@ def snapshot_coverage(redshifts, redshift_range, available=None, max_spacing=Non
     """
     The snapshots that fill a redshift range when some snapshots are missing.
 
-    Without missing snapshots, each snapshot fills its own range.
-    If any snapshots are missing, the available snapshots fill the range instead, each covering the redshifts closer to
-    its own than to its available neighbours.
+    Without missing snapshots, each snapshot fills its own range. If any snapshots are missing, the available snapshots
+    fill the range instead, each covering the redshifts closer to its own than to its available neighbours.
 
     Returns :class:`SnapshotCoverage`
 

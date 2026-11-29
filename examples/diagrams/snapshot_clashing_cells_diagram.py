@@ -13,14 +13,16 @@ shows a slice through one layer of cells of two tiles sharing a face for three d
 
 """
 
+import sys
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch, Rectangle
 from pathlib import Path
-from swiftlet.example_plot_settings import plot_settings, cmap_MCG
 from swiftlet import snapshot_orientation as so
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # examples/, for plot_settings
+from plot_settings import plot_settings, cmap_MCG  # noqa: E402
 
 # the two cases: tile B's orientation (quarter turns about x, y, z; reflections; shift in eighths of the box)
 CASES = [

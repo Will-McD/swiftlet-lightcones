@@ -8,17 +8,17 @@ into the environment, and export their paths whenever the environment is activat
 New virtual environment
 -----------------------
 
-From anywhere, make a virtual environment containing SWIFTLET (in editable mode), its dependencies, the dependencies of 
-the `examples <https://github.com/Will-McD/ExtraSWIFTLightcones/tree/main/examples>`_ and tests, and the shell redshift 
-files:
+From anywhere, make a virtual environment containing SWIFTLET (in editable mode), its dependencies, the dependencies of
+the `examples <https://github.com/Will-McD/swiftlet-lightcones/tree/main/examples>`_ , tests, MPI support (see 
+:ref:`mpi-support`), and the shell redshift files:
 
 .. code-block:: bash
 
-   git clone https://github.com/Will-McD/ExtraSWIFTLightcones.git
-   bash ExtraSWIFTLightcones/venv_scripts/make_venv.sh /path/to/environment
+   git clone https://github.com/Will-McD/swiftlet-lightcones.git
+   bash swiftlet-lightcones/venv_scripts/make_venv.sh /path/to/environment
    source /path/to/environment/bin/activate
 
-If no path is given, the environment is made in ``ExtraSWIFTLightcones/swiftlet_env``.
+If no path is given, the environment is made in ``swiftlet-lightcones/swiftlet_env``.
 
 .. note::
 
@@ -32,8 +32,9 @@ then download the shell redshift files:
 
 .. code-block:: bash
 
-   cd ExtraSWIFTLightcones
+   cd swiftlet-lightcones
    pip install -e ".[all]"          # the package and its requirements
+   pip install -e ".[mpi,all]"      # or, the same but with MPI support
    swiftlet-configure
 
 To install only the additional requirements of the examples, tests or building the documentation:
@@ -60,20 +61,35 @@ libraries:
 
 .. code-block:: bash
 
-   bash ExtraSWIFTLightcones/venv_scripts/make_cosma_env.sh /path/to/environment
+   bash swiftlet-lightcones/venv_scripts/make_cosma_env.sh /path/to/environment
 
+
+.. _mpi-support:
 
 MPI support
 -----------
 
-MPI is not required to build lightcones from snapshots, however it is needed for the faster parallel methods of the 
-:class:`swiftlet.snapshot_lightcone.SnapshotLightcone` class used to build lightcones, visualising the lightcone with 
-the :class:`BeamProjection <swiftlet.lightcone_projections.BeamProjection>` class and for generating binary masks of 
-haloes on the sky (:mod:`swiftlet.mask_haloes`).
+MPI is not required to build lightcones from snapshots, and is not installed unless asked for. Without MPI, lightcones
+are built in serial. MPI is needed for the faster parallel methods of the
+:class:`swiftlet.snapshot_lightcone.SnapshotLightcone` class used to build lightcones (those given an MPI communicator,
+``comm``), visualising the lightcone with the :class:`BeamProjection <swiftlet.lightcone_projections.BeamProjection>`
+class and for generating binary masks of haloes on the sky (:mod:`swiftlet.mask_halos`).
+
+MPI support is the ``mpi`` extra, mpi4py and virgodc, which ``make_venv.sh`` and ``make_cosma_env.sh`` install:
+
+.. code-block:: bash
+
+   pip install -e ".[mpi]"
 
 MPI support requires mpi4py and an MPI-enabled build of h5py. The mpi4py package installed from PyPI needs an MPI 
-library at run time; if your system has none, install one into the environment with ``pip install mpich`` 
-(or ``pip install openmpi``). ``swiftlet-configure`` does not need MPI.
+library at run time. If your system doesn't have this, then one can be installed into the environment with 
+``pip install mpich`` (or ``pip install openmpi``), as ``make_venv.sh`` does. Writing files in
+parallel (e.g. the halo masks) also needs an MPI-enabled build of h5py. ``swiftlet-configure`` does not need MPI.
+
+SWIFTLET imports mpi4py only when it is used: when a communicator is given, or when the program already runs with MPI
+(it has imported mpi4py, or was started by ``mpiexec``, ``mpirun`` or ``srun``), as in
+:meth:`place_halos_in_shell <swiftlet.snapshot_lightcone.SnapshotLightcone.place_halos_in_shell>`, which then uses
+``MPI.COMM_WORLD`` if no communicator is given.
 
 On COSMA, the environment built by ``make_cosma_env.sh`` is already configured to use COSMA's mpi4py and h5py 
 (see :ref:`use-with-cosma`).
@@ -103,7 +119,7 @@ To set the limit when building a new environment, for example to 16 instead of 3
 
 .. code-block:: bash
 
-   SWIFTLET_MAX_THREADS=16 bash ExtraSWIFTLightcones/venv_scripts/make_venv.sh /path/to/environment
+   SWIFTLET_MAX_THREADS=16 bash swiftlet-lightcones/venv_scripts/make_venv.sh /path/to/environment
 
 To have no fixed maximum number of threads, meaning each job (or MPI rank) uses all the cores it has access to, use 
 ``all`` instead of an integer, e.g. ``swiftlet-configure --max_threads all``. This suits jobs where the scheduler sets 
@@ -141,7 +157,7 @@ paths to your environment:
 
 .. code-block:: bash
 
-   cd ExtraSWIFTLightcones
+   cd swiftlet-lightcones
    bash venv_scripts/healpix_pixel_weights.sh
 
 

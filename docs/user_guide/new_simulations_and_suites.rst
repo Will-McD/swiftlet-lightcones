@@ -150,7 +150,8 @@ Alternatively, for a single Python session only, make the :class:`SimulationSuit
 
 .. code-block:: python
 
-    from swiftlet import SimulationSuite, Simulation, add_suite, write_suite_file
+    from swiftlet import Simulation
+    from swiftlet.simulation_suites import SimulationSuite, add_suite, write_suite_file
 
     MYSUITE = SimulationSuite(
         name="mysuite",
@@ -182,7 +183,7 @@ into a directory of ``SWIFTLET_SUITES_DIR`` and edit the copy; it replaces the i
 
 .. code-block:: python
   
-  from swiftlet import FLAMINGO, write_suite_file
+  from swiftlet.simulation_suites import FLAMINGO, write_suite_file
   
   write_suite_file(FLAMINGO, "/home/me/swiftlet_suites/flamingo.yaml")   # then edit the file
 
@@ -263,7 +264,8 @@ If **every simulation in a suite has new paths**, make a copy of the suite with 
 
 .. code-block:: python
 
-  from swiftlet import FLAMINGO, Simulation
+  from swiftlet import Simulation
+  from swiftlet.simulation_suites import FLAMINGO
 
   # SOAP catalogues in SOAP/ instead of SOAP-HBT/
   my_flamingo = FLAMINGO.with_paths(soap_format="SOAP/halo_properties_{snap_nr:04d}.hdf5")
@@ -362,7 +364,8 @@ These output lists can be accessed through a :class:`Simulation` object or direc
 
 .. code-block:: python
 
-    from swiftlet import Simulation, output_redshifts, read_output_list
+    from swiftlet import Simulation, output_redshifts
+    from swiftlet.simulation_suites import read_output_list
     
     sim = Simulation.from_label("L1000N1800", "HYDRO_FIDUCIAL")
     sim.output_list                       # <simulation directory>/output_list.txt

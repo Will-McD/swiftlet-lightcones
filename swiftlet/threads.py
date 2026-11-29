@@ -15,14 +15,15 @@ With ``SWIFTLET_MAX_THREADS=all`` there is no fixed maximum, and each process us
 ``SWIFTLET_MAX_THREADS`` can be changed with::
 
     swiftlet-configure --max_threads N      # N or all, saved in the environment's activate script
-    export ``SWIFTLET_MAX_THREADS``=N           # for one shell or job script
-    swiftlet.set_max_threads(N)             # while running, in Python
+    export ``SWIFTLET_MAX_THREADS``=N       # for one shell or job script
+    swiftlet.threads.set_max_threads(N)     # while running, in Python
 
 """
 
 import os
 from contextlib import contextmanager
 
+__all__ = ["max_threads", "set_max_threads", "thread_limit"]
 
 MAX_THREADS_ENV = "SWIFTLET_MAX_THREADS"
 DEFAULT_MAX_THREADS = 30
