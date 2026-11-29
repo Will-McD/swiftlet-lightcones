@@ -250,7 +250,7 @@ pairs between neighbouring tiles from the rows of the tables alone (see
 Visualising line-of-sight pairs
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-The example `snapshot_close_repeat_check.py <https://github.com/Will-McD/ExtraSWIFTLightcones/blob/main/examples/snapshot_close_repeat_check.py>`_ 
+The example `snapshot_close_repeat_check.py <https://github.com/Will-McD/swiftlet-lightcones/blob/main/examples/snapshot_close_repeat_check.py>`_ 
 runs it for every lock and several seeds and returns a summary plot, which is shown below for the fiducial 
 FLAMINGO L1_m9 simulation:
 
@@ -269,7 +269,7 @@ FLAMINGO L1_m9 simulation:
    ``orientation_lock``.
 
 The :ref:`figure <fig-pairs-on-sky>` below, made with the example `snapshot_close_repeat_map.py
-<https://github.com/Will-McD/ExtraSWIFTLightcones/blob/main/examples/snapshot_close_repeat_map.py>`_, shows the 
+<https://github.com/Will-McD/swiftlet-lightcones/blob/main/examples/snapshot_close_repeat_map.py>`_, shows the 
 :term:`line of sight pairs <line of sight pair>` found by :func:`find_close_cell_repeats <swiftlet.repeat_check.find_close_cell_repeats>` 
 for an all-sky lightcone that covers  redshifts :math:`z=0 - 1` of the fiducial L1_m9 FLAMINGO simulation, generated 
 with each ``orientation_lock`` (``"None"``, ``"cube"`` and ``"sphere"``) and orientation table 

@@ -2,7 +2,7 @@ Tests
 =====
 
 
-SWIFTLET's tests are in the `tests <https://github.com/Will-McD/ExtraSWIFTLightcones/tree/main/tests>`_ directory of
+SWIFTLET's tests are in the `tests <https://github.com/Will-McD/swiftlet-lightcones/tree/main/tests>`_  directory of
 the repository. These tests do not need simulation data: they write small fake snapshots and SOAP catalogues (by placing 
 particles in a lattice, with a halo at every lattice point) and check SWIFTLET against what the lightcone must hold.
 

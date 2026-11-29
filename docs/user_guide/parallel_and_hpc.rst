@@ -5,7 +5,7 @@ Use with HPC systems
 
 SWIFTLET runs in serial, with threads, or across MPI ranks. This page explains which parts of SWIFTLET use threads or
 MPI, and how to run them in a job script. The examples come with job scripts for COSMA (the ``.sh`` files in
-`examples <https://github.com/Will-McD/ExtraSWIFTLightcones/tree/main/examples>`_), which can be adapted for other
+`examples <https://github.com/Will-McD/swiftlet-lightcones/tree/main/examples>`_), which can be adapted for other
 systems.
 
 

@@ -8,17 +8,17 @@ into the environment, and export their paths whenever the environment is activat
 New virtual environment
 -----------------------
 
-From anywhere, make a virtual environment containing SWIFTLET (in editable mode), its dependencies, the dependencies of 
-the `examples <https://github.com/Will-McD/ExtraSWIFTLightcones/tree/main/examples>`_, tests, MPI support (see
+From anywhere, make a virtual environment containing SWIFTLET (in editable mode), its dependencies, the dependencies of
+the `examples <https://github.com/Will-McD/swiftlet-lightcones/tree/main/examples>`_ , tests, MPI support (see 
 :ref:`mpi-support`), and the shell redshift files:
 
 .. code-block:: bash
 
-   git clone https://github.com/Will-McD/ExtraSWIFTLightcones.git
-   bash ExtraSWIFTLightcones/venv_scripts/make_venv.sh /path/to/environment
+   git clone https://github.com/Will-McD/swiftlet-lightcones.git
+   bash swiftlet-lightcones/venv_scripts/make_venv.sh /path/to/environment
    source /path/to/environment/bin/activate
 
-If no path is given, the environment is made in ``ExtraSWIFTLightcones/swiftlet_env``.
+If no path is given, the environment is made in ``swiftlet-lightcones/swiftlet_env``.
 
 .. note::
 
@@ -32,7 +32,7 @@ then download the shell redshift files:
 
 .. code-block:: bash
 
-   cd ExtraSWIFTLightcones
+   cd swiftlet-lightcones
    pip install -e ".[all]"          # the package and its requirements
    pip install -e ".[mpi,all]"      # or, the same but with MPI support
    swiftlet-configure
@@ -61,7 +61,7 @@ libraries:
 
 .. code-block:: bash
 
-   bash ExtraSWIFTLightcones/venv_scripts/make_cosma_env.sh /path/to/environment
+   bash swiftlet-lightcones/venv_scripts/make_cosma_env.sh /path/to/environment
 
 
 .. _mpi-support:
@@ -119,7 +119,7 @@ To set the limit when building a new environment, for example to 16 instead of 3
 
 .. code-block:: bash
 
-   SWIFTLET_MAX_THREADS=16 bash ExtraSWIFTLightcones/venv_scripts/make_venv.sh /path/to/environment
+   SWIFTLET_MAX_THREADS=16 bash swiftlet-lightcones/venv_scripts/make_venv.sh /path/to/environment
 
 To have no fixed maximum number of threads, meaning each job (or MPI rank) uses all the cores it has access to, use 
 ``all`` instead of an integer, e.g. ``swiftlet-configure --max_threads all``. This suits jobs where the scheduler sets 
@@ -157,7 +157,7 @@ paths to your environment:
 
 .. code-block:: bash
 
-   cd ExtraSWIFTLightcones
+   cd swiftlet-lightcones
    bash venv_scripts/healpix_pixel_weights.sh
 
 

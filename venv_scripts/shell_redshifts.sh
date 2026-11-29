@@ -9,7 +9,7 @@
 
 set -e
 
-venv_name="${1:-/cosma/apps/dp004/${USER}/extra_swift_lightcones_env}"
+venv_name="${1:-/cosma/apps/dp004/${USER}/swiftlet_env}"
 echo "${venv_name}"
 source "${venv_name}/bin/activate"
 

@@ -48,9 +48,9 @@ docs = ["sphinx", "sphinx-rtd-theme", "sphinx-design", "sphinxcontrib-mermaid"] 
 all = ["swiftlet-lightcones[test,examples]"]
 
 [project.urls]
-Homepage = "https://github.com/Will-McD/ExtraSWIFTLightcones"
-Repository = "https://github.com/Will-McD/ExtraSWIFTLightcones.git"
-Issues = "https://github.com/Will-McD/ExtraSWIFTLightcones/issues"
+Homepage = "https://github.com/Will-McD/swiftlet-lightcones"
+Repository = "https://github.com/Will-McD/swiftlet-lightcones.git"
+Issues = "https://github.com/Will-McD/swiftlet-lightcones/issues"
 Documentation = "https://extraswiftlightcones.readthedocs.io"
 
 [project.scripts]

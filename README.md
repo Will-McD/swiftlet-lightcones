@@ -1,10 +1,10 @@
 # SWIFTLET: SWIFT Lightcone Extension Tools
 
-[![Build and test](https://github.com/Will-McD/ExtraSWIFTLightcones/actions/workflows/build_and_test.yml/badge.svg)](https://github.com/Will-McD/ExtraSWIFTLightcones/actions/workflows/build_and_test.yml)
+[![Build and test](https://github.com/Will-McD/swiftlet-lightcones/actions/workflows/build_and_test.yml/badge.svg)](https://github.com/Will-McD/swiftlet-lightcones/actions/workflows/build_and_test.yml)
 [![Documentation Status](https://readthedocs.org/projects/swiftlet-lightcones/badge/?version=latest)](https://swiftlet-lightcones.readthedocs.io/en/latest/)
-[![Version](https://img.shields.io/github/v/release/Will-McD/ExtraSWIFTLightcones?include_prereleases&sort=semver&label=version)](https://github.com/Will-McD/ExtraSWIFTLightcones/releases)
-[![Python](https://img.shields.io/badge/python-3.10--3.14-blue)](https://github.com/Will-McD/ExtraSWIFTLightcones/blob/main/.github/workflows/build_and_test.yml)
-[![License](https://img.shields.io/github/license/Will-McD/ExtraSWIFTLightcones)](https://github.com/Will-McD/ExtraSWIFTLightcones/blob/main/LICENSE)
+[![Version](https://img.shields.io/github/v/release/Will-McD/swiftlet-lightcones?include_prereleases&sort=semver&label=version)](https://github.com/Will-McD/swiftlet-lightcones/releases)
+[![Python](https://img.shields.io/badge/python-3.10--3.14-blue)](https://github.com/Will-McD/swiftlet-lightcones/blob/main/.github/workflows/build_and_test.yml)
+[![License](https://img.shields.io/github/license/Will-McD/swiftlet-lightcones)](https://github.com/Will-McD/swiftlet-lightcones/blob/main/LICENSE)
 
 SWIFTLET builds custom lightcones from the snapshots and SOAP halo catalogues of [SWIFT](https://swift.strw.leidenuniv.nl/docs/index.html) cosmological simulations.
 
@@ -19,15 +19,15 @@ SWIFTLET builds custom lightcones from the snapshots and SOAP halo catalogues of
 ## Installation
 
 ```bash
-git clone https://github.com/Will-McD/ExtraSWIFTLightcones.git
-bash ExtraSWIFTLightcones/venv_scripts/make_venv.sh /path/to/environment   # a new environment with everything
+git clone https://github.com/Will-McD/swiftlet-lightcones.git
+bash swiftlet-lightcones/venv_scripts/make_venv.sh /path/to/environment   # a new environment with everything
 source /path/to/environment/bin/activate
 ```
 
 Or, into an environment you already have:
 
 ```bash
-cd ExtraSWIFTLightcones
+cd swiftlet-lightcones
 pip install -e ".[mpi, all]" # the package with MPI and the requirements of the examples and tests
 swiftlet-configure           # downloads the FLAMINGO shell redshift files and sets the environment variables
 ```
@@ -66,7 +66,7 @@ The [quick start](https://swiftlet-lightcones.readthedocs.io/en/latest/quickstar
 |---|---|
 | [Quick start](https://swiftlet-lightcones.readthedocs.io/en/latest/quickstart.html) | build a beam of particles and haloes |
 | [User guide](https://swiftlet-lightcones.readthedocs.io/en/latest/user_guide/index.html) | how lightcones are built, tile orientations and locks, repeated structures, simulations and suites, projections |
-| [Examples](https://swiftlet-lightcones.readthedocs.io/en/latest/examples.html) | the scripts in [`examples/`](https://github.com/Will-McD/ExtraSWIFTLightcones/tree/main/examples) |
+| [Examples](https://swiftlet-lightcones.readthedocs.io/en/latest/examples.html) | the scripts in [`examples/`](https://github.com/Will-McD/swiftlet-lightcones/tree/main/examples) |
 | [API reference](https://swiftlet-lightcones.readthedocs.io/en/latest/api/index.html) | every public class and function |
 | [Tests](https://swiftlet-lightcones.readthedocs.io/en/latest/tests/index.html) | what the test suite checks, and the developer tools |
 | [Glossary](https://swiftlet-lightcones.readthedocs.io/en/latest/glossary.html) | the terms used in the docs: tiles, layers, cells, shells, close repeats and more |
@@ -100,8 +100,9 @@ and how to run the MPI tests.
 
 </summary>
 
-Contributions are welcome as pull requests; please read [CONTRIBUTING.md](https://github.com/Will-McD/ExtraSWIFTLightcones/blob/main/CONTRIBUTING.md) first. The documentation is in 
-[`docs/`](https://github.com/Will-McD/ExtraSWIFTLightcones/tree/main/docs) and is built by Read the Docs from this 
+Contributions are welcome as pull requests; please read 
+[CONTRIBUTING.md](https://github.com/Will-McD/swiftlet-lightcones/blob/main/CONTRIBUTING.md) first. The documentation is 
+in [`docs/`](https://github.com/Will-McD/swiftlet-lightcones/tree/main/docs) and is built by Read the Docs from this 
 repository.
 
 </details>
@@ -130,7 +131,7 @@ All use of AI was supervised and any contribution to this module was first vette
 </summary>
 
 SWIFTLET is free software, you can redistribute and/or modify it under the terms of the GNU General Public License as 
-published by the Free Software Foundation, version 3 or later of the License, see [LICENSE](https://github.com/Will-McD/ExtraSWIFTLightcones/blob/main/LICENSE).
+published by the Free Software Foundation, version 3 or later of the License, See [LICENSE](https://github.com/Will-McD/swiftlet-lightcones/blob/main/LICENSE).
 
 
 </details>

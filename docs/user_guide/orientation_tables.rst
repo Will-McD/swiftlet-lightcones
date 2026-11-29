@@ -112,7 +112,7 @@ in any text editor and are named:
 
 
 These tables are installed with SWIFTLET and can be rebuilt at any time with the provided tools: 
-`make_installed_orientation_tables <https://github.com/Will-McD/ExtraSWIFTLightcones/blob/main/tools/make_installed_orientation_tables.py>`_. 
+`make_installed_orientation_tables <https://github.com/Will-McD/swiftlet-lightcones/blob/main/tools/make_installed_orientation_tables.py>`_. 
 The installed tables will always have the same :term:`fingerprint` (a unique identifier of the tables content) so the 
 files hold exactly the tables lightcones have been made with:
 

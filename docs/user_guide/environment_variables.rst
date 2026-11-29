@@ -96,7 +96,7 @@ HEALPix pixel weights
 ---------------------
 
 Rotating HEALPix maps is faster and more precise with healpy's pixel weights. 
-Use the prebuilt script `venv_scripts/healpix_pixel_weights.sh <https://github.com/Will-McD/ExtraSWIFTLightcones/blob/main/venv_scripts/healpix_pixel_weights.sh>`_
+Use the prebuilt script `venv_scripts/healpix_pixel_weights.sh <https://github.com/Will-McD/swiftlet-lightcones/blob/main/venv_scripts/healpix_pixel_weights.sh>`_
 to download and add :envvar:`HEALPY_PIXEL_WEIGHTS` to the environment's activate script. The weights are looked for in 
 this order, in a directory holding a ``full_weights/`` folder:
 
