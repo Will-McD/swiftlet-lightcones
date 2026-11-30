@@ -860,11 +860,11 @@ def write_halo_lightcone_file(
             snapshots = np.unique(np.asarray(halos["Lightcone/SnapshotNumber"]).astype(int))
             if len(snapshots) != 1:
                 raise ValueError(
-                    "write_halo_lightcone_file writes the haloes of one snapshot, to pair them with its SOAP catalogue, but"
+                    "write_halo_lightcone_file writes the haloes of one snapshots to pair them with a SOAP catalogue."
                     + (
-                        " there are no haloes to tell the snapshot from: give soap_filename="
+                        "There are no haloes in the selected snapshot, use soap_filename="
                         if len(snapshots) == 0
-                        else f" these are from snapshots {snapshots.tolist()}: write each snapshot's haloes to its own file"
+                        else f"These haloes are from snapshots {snapshots.tolist()}. Write one file per snapshot."
                     )
                 )
             soap_filename = simulation.soap_file(int(snapshots[0]))
