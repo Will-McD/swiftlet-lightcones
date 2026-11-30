@@ -434,7 +434,6 @@ def read_suite_file(path):
     :param  path:   path of the suite file, e.g. "my_new_suite.yaml"
     :type   path:   str or os.PathLike
     """
-    # path = os.fspath(path)  # convert path to str
     path = os.path.expanduser(os.fspath(path))  # convert path to str, with ~ the home directory
 
     # read .yaml sim suite file
