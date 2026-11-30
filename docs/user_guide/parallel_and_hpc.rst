@@ -63,6 +63,8 @@ Set it with any of:
     swiftlet-configure --max_threads 16     # saved in the environment's activate script ("all" also works)
     export SWIFTLET_MAX_THREADS=16          # for one shell or job script
 
+.. skip: next if(not HAVE_MPI, reason="needs mpi4py and virgodc")
+
 .. code-block:: python
 
     from swiftlet.threads import max_threads, set_max_threads, thread_limit

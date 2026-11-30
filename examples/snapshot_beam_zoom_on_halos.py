@@ -7,7 +7,7 @@ For the fiducial L1_m9 FLAMINGO simulation select haloes using the following cri
 
     1.  Find haloes with M200c close to 10^14 Msun in the SOAP catalogues of the snapshots covering 0.1 < z < 0.2.
     2.  Keep the haloes if the zoomed region around them is inside the zero'th snapshot box, at distances SnapshotBeam
-        fills from the halo's own snapshot,  then select n_haloes from the remaining candidates.
+        fills from the halo's own snapshot,  then select n_halos from the remaining candidates.
     3.  For each candidate halo, build a beam pointing at it, through a slab around the halo, and make smaller maps of
         its particles around the halo:
             - SmoothedGasMass:  gas mass smoothed with the SPH kernel, as the lightcone's maps.

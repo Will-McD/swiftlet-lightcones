@@ -4,12 +4,12 @@ Build lightcones from SWIFT snapshots and halo catalogues.
 
 
 The construction of all lightcones from the snapshot or halo catlogues is carried out by
+:class:`~swiftlet.snapshot_lightcone.SnapshotAllSky`,
 :class:`~swiftlet.snapshot_lightcone.SnapshotBeam` (a circular beam),
-:class:`~swiftlet.snapshot_lightcone.SnapshotSquareBeam` (a square beam) and
-:class:`~swiftlet.snapshot_lightcone.SnapshotAllSky`, all of which share the same pipeline given by
+:class:`~swiftlet.snapshot_lightcone.SnapshotSquareBeam` (a square beam), all of which share the same pipeline given by
 :class:`~swiftlet.snapshot_lightcone.SnapshotLightcone`.
 
-For example, an all-sky lightcone filled with dark matter particles::
+For example, an all-sky lightcone filled with dark matter particles from the snapshots::
 
     from swiftlet import Simulation, SnapshotAllSky
 
@@ -762,7 +762,16 @@ def read_lightcone_metadata(hdf5_object):
 
 
 def write_halo_lightcone_file(
-    filename, halos, soap_filename, properties, metadata, nside=16, order="nest", remote=None
+    filename,
+    halos,
+    soap_filename=None,
+    properties=None,
+    metadata=None,
+    nside=16,
+    order="nest",
+    remote=None,
+    simulation=None,
+    snapshot_number=None,
 ):
     """
     Write the halo lightcone data to a .hdf5 file.
@@ -770,16 +779,19 @@ def write_halo_lightcone_file(
     Each property of the lightcone's haloes is written as a dataset, in the format of the FLAMINGO halo lightcones of
     lightcone_io, so the file can be read with lightcone_io.halo_reader.HaloLightconeFile.
 
+    The attributes of the haloes in the file are read from the SOAP catalogue at the path, ``soap_filename`` (with
+    ``remote`` if it is read remotely) or the lowest redshift SOAP catalogue for the ``simulation``.
+
     :param  filename:       path of the HDF5 file to write, e.g. lightcone_haloes_0127.hdf5
     :type   filename:       str
-    :param  halos:         haloes placed by :func:`swiftlet.snapshot_lightcone.SnapshotLightcone.place_halos_in_shell`,
+    :param  halos:          haloes placed by :func:`swiftlet.snapshot_lightcone.SnapshotLightcone.place_halos_in_shell`,
                             all of them on this rank
-    :type   halos:         dict
-    :param  soap_filename:  SOAP catalogue of the haloes' snapshot, for the unit attributes and the Cosmology and
-                            Units groups
+    :type   halos:          dict
+    :param  soap_filename:  SOAP catalogue of the haloes' snapshot. Give either this or simulation
     :type   soap_filename:  str
     :param  properties:     {name: values} , additional SOAP properties (not returned by place_halos_in_shell) of each
-                            halo to write e.g. {"InputHalos/IsCentral": ...}
+                            halo to write e.g. {"InputHalos/IsCentral": ...}. If None, write only the lightcone's own
+                            properties.
     :type   properties:     dict
     :param  metadata:       .metadata of the haloes placed, see
                             :func:`swiftlet.snapshot_lightcone.SnapshotLightcone.lightcone_metadata`
@@ -791,6 +803,14 @@ def write_halo_lightcone_file(
     :param  remote:         the remote directory soap_filename is in (e.g. the simulation's remote). If None, it is
                             stored on disk
     :type   remote:         hdfstream.RemoteDirectory
+    :param  simulation:     the Simulation (e.g. Simulation.from_label("L1000N1800", "HYDRO_FIDUCIAL")), which sets
+                            where its snapshots, SOAP catalogues and output list are. If None you must provide a
+                            soap_filename and remote, if the soap catalogue is note stored on disk.
+    :type   simulation:     swiftlet.simulation_suites.Simulation
+    :param  snapshot_number:    the snapshot number used by the soap_format from Simulation, used to set which snapshot
+                                the soap catalogues metadata is drawn from. This is only used if simulation is not None.
+                                If None, then the soap catalogue of lowest redshift snapshot found is used assumed.
+    :type   snapshot_number:    int
     """
     # remove units and convert to regular numpy arrays.
     centre = halos["Lightcone/HaloCentre"].to_value("Mpc")
@@ -812,6 +832,60 @@ def write_halo_lightcone_file(
         "Conversion factor to physical CGS (including cosmological corrections)": [1.0],
         **{f"{dim} exponent": [0.0] for dim in ("U_I", "U_L", "U_M", "U_T", "U_t", "a-scale", "h-scale")},
     }
+
+    # check if the inputs are correct types and either:
+    # 1) Simulation & snapshot_number (optional)
+    # 2) soap_filename & remote (if not stored on disk)
+
+    if simulation is None:
+        if soap_filename is None:
+            raise TypeError(
+                "write_halo_lightcone_file needs the haloes' SOAP catalogue: give simulation= (the Simulation they "
+                "were placed from), or soap_filename="
+            )
+
+    elif simulation is not None:
+        if not isinstance(simulation, Simulation):
+            raise TypeError(f"simulation must be a swiftlet.Simulation, not {type(simulation).__name__}")
+
+        if soap_filename is not None or remote is not None:
+            raise TypeError(
+                "write_halo_lightcone_file takes simulation= or soap_filename= (and remote=), not both: the simulation "
+                "gives the SOAP catalogue and its remote directory"
+            )
+
+        remote = simulation.remote
+
+        if snapshot_number is None:
+            snapshots = np.unique(np.asarray(halos["Lightcone/SnapshotNumber"]).astype(int))
+            if len(snapshots) != 1:
+                raise ValueError(
+                    "write_halo_lightcone_file writes the haloes of one snapshot, to pair them with its SOAP catalogue, but"
+                    + (
+                        " there are no haloes to tell the snapshot from: give soap_filename="
+                        if len(snapshots) == 0
+                        else f" these are from snapshots {snapshots.tolist()}: write each snapshot's haloes to its own file"
+                    )
+                )
+            soap_filename = simulation.soap_file(int(snapshots[0]))
+
+        elif isinstance(snapshot_number, int):
+            if snapshot_number in np.unique(np.asarray(halos["Lightcone/SnapshotNumber"]).astype(int)):
+                soap_filename = simulation.soap_file(snapshot_number)
+            else:
+                raise ValueError(
+                    f"The haloes in the lightcone do not belong to the given snapshot number ({snapshot_number})"
+                )
+        else:
+            raise ValueError("The snapshot number is not recognised, it must be an integer")
+
+    if metadata is None:
+        metadata = getattr(halos, "metadata", None)
+        if metadata is None:
+            raise TypeError(
+                "write_halo_lightcone_file needs the metadata of the haloes. Give metadata=, or halos as returned by "
+                "place_halos_in_shell, which have .metadata"
+            )
 
     with hdf5stream_reader.open_file(soap_filename, remote) as soap, h5py.File(filename, "w") as outfile:
         for group_name in ("Cosmology", "Units"):

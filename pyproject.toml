@@ -42,7 +42,7 @@ classifiers = [
 
 [project.optional-dependencies]
 mpi = ["mpi4py", "virgodc>=1.0.2"] # MPI (mpi4py also needs an MPI library, e.g. pip install mpich)
-test = ["pytest"]
+test = ["pytest", "sybil"]  # sybil: runs the code blocks of the documentation (pytest docs)
 examples = ["cmasher", "hdfstream","tqdm",]
 docs = ["sphinx", "sphinx-rtd-theme", "sphinx-design", "sphinxcontrib-mermaid"] # for building the documentation
 all = ["swiftlet-lightcones[test,examples]"]
@@ -51,7 +51,7 @@ all = ["swiftlet-lightcones[test,examples]"]
 Homepage = "https://github.com/Will-McD/swiftlet-lightcones"
 Repository = "https://github.com/Will-McD/swiftlet-lightcones.git"
 Issues = "https://github.com/Will-McD/swiftlet-lightcones/issues"
-Documentation = "https://extraswiftlightcones.readthedocs.io"
+Documentation = "https://swiftlet-lightcones.readthedocs.io"
 
 [project.scripts]
 swiftlet-configure = "swiftlet.config:cli_configure"

@@ -24,7 +24,7 @@ geometry: :class:`SnapshotAllSky <swiftlet.snapshot_lightcone.SnapshotAllSky>` f
 :term:`whole sky <all-sky lightcone>` (celestial sphere), 
 :class:`SnapshotBeam <swiftlet.snapshot_lightcone.SnapshotBeam>` for a :term:`beam`, 
 which we will use in this pages and :class:`SnapshotSquareBeam <swiftlet.snapshot_lightcone.SnapshotSquareBeam>` for
-+a :term:`square beam` (see :ref:`square-beams`). 
+a :term:`square beam` (see :ref:`square-beams`). 
 :class:`SnapshotBeam <swiftlet.snapshot_lightcone.SnapshotBeam>` requires both the direction and angular radius 
 (``ang_radius_deg`` in degrees) of the beam. The direction of the beam is given by a vector (``beam_vector``), here 
 :math:`\mathbf{v}_{\mathrm{beam}}=(0,0,1)`, to point the beam along the z-axis of the simulations box. 
@@ -62,6 +62,8 @@ For further reading on defining a lightcone see :ref:`Defining a lightcone <defi
     **If the simulation is stored on disk** you should point the 
     :class:`Simulation <swiftlet.simulation_suites.Simulation>` to that directory instead of reading the data remotley 
     with hdfstream:
+
+    .. skip: next "an alternative to the remote simulation, which the blocks below use"
 
     .. code-block:: python
 
@@ -146,7 +148,7 @@ catalogues, and then store the selected central haloes in HDF5 files with one fi
         write_halo_lightcone_file(
             halo_filename,                                            
             {name: values[keep] for name, values in halos.items()},   # the haloes from the lightcone 
-            soap_filename,                                            # the soap catalogue, for metadata 
+            simulation = sim,                                         # for the SOAP catalogue of their snapshot
             properties = {"InputHalos/IsCentral": is_central.value},  # SOAP properties not in the halo lightcone
             metadata = halos.metadata                                 # the settings that made the lightcone
         )
@@ -186,13 +188,13 @@ Here we will place gas particles (``PartType0``), along with their masses and te
 .. code-block:: python
 
     # Read and place particles into the lightcone
-    shell_particles = snap_beam.place_snapshot_particles_in_shell(
+    beam_particles = snap_beam.place_snapshot_particles_in_shell(
         lightcone_redshift_range=(0.01, 0.1),
         property_names=["Masses", "Temperatures"],
         particle_types=["PartType0"],
     )
 
-    gas = shell_particles["PartType0"]
+    gas = beam_particles["PartType0"]
     gas["Coordinates"]       # lightcone positions, with the observer at the origin
     gas["ExpansionFactors"]  # expansion factor at each particle's distance from the observer
     gas["SnapshotNumber"]    # snapshot each particle was taken from

@@ -59,11 +59,15 @@ As shown in the example below, to make a projection:
         orientation_lock="cube",     # set strict layers of the lightcones tiles
     )
 
-    shell_particles = snap_beam.place_snapshot_particles_in_shell(
+    # gas particles, with their temperatures, and dark matter particles, which have no temperatures
+    gas_particles = snap_beam.place_snapshot_particles_in_shell(
         lightcone_redshift_range=(0.001, 0.11),     # redshift range of the lightcone
         property_names=["Masses", "Temperatures"],
-        particle_types=["PartType0", "PartType1"],
-    )
+        particle_types="PartType0",
+    )["PartType0"]
+    dm_particles = snap_beam.place_snapshot_particles_in_shell(
+        (0.001, 0.11), ["Masses"], particle_types="PartType1"
+    )["PartType1"]
 
     # define the slice so it fits within the beam
     lc_slice = BeamProjection(
@@ -77,9 +81,9 @@ As shown in the example below, to make a projection:
 
     # place the gas and dark matter particles of the beam in the slice
     lc_slice.place_particles_in_slice(
-        shell_particles["PartType0"],
+        gas_particles,
         ["Coordinates", "Masses", "SmoothingLengths", "ExpansionFactors", "Temperatures"],
-        dm_particle_data=shell_particles["PartType1"],
+        dm_particle_data=dm_particles,
         dm_property_names=["Coordinates", "Masses", "ExpansionFactors"],
     )
 
