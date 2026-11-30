@@ -21,7 +21,7 @@ documentation in :mod:`swiftlet.snapshot_lightcone`.
    ~snapshot_lightcone.ShellRead
    ~snapshot_lightcone.HaloShellRead
    ~snapshot_lightcone.FilePlan
-   ~snapshot_lightcone.TileUse
+   ~snapshot_lightcone.write_halo_lightcone_file
 
 Simulations 
 -----------
@@ -32,7 +32,6 @@ The main classes and functions for accessing the snapshots and halo catalogues o
    :nosignatures:
 
    ~simulation_suites.Simulation
-   ~simulation_suites.SimulationSuite
    ~simulation_suites.read_output_list
    ~snapshot_cosmology.SnapshotCosmology
 
@@ -47,12 +46,9 @@ lightcone for repeated structures (clashes, and close repeats along a line of si
    :nosignatures:
 
    ~repeat_check.find_close_cell_repeats
-   ~repeat_check.write_close_repeats
    ~snapshot_orientation.default_orientation_tables
-   ~snapshot_orientation.generate_orientation_tables
    ~snapshot_orientation.read_orientation_tables
    ~snapshot_orientation.write_orientation_tables
-
 
 
 All Modules

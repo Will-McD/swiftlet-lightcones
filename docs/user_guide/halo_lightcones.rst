@@ -130,7 +130,9 @@ lightcones, so it can be read with `LightconeIO <https://lightconeio.readthedocs
 
 *   the haloes are sorted by HEALPix pixel of their direction (``nside=16``, nested ordering, as LightconeIO uses), with
     an index of the haloes in each pixel, so a patch of sky can be read without reading the whole file
-*   the units, ``Cosmology`` and ``Units`` groups are taken from the snapshot's SOAP catalogue
+*   the units, ``Cosmology`` and ``Units`` groups are taken from the snapshot's SOAP catalogue. Give the
+    simulation (``simulation=sim``), which finds the catalogue of the haloes' snapshot, on disk or remotely, or the
+    catalogue's path (``soap_filename``, with ``remote`` if not stored locally on disk).
 *   other SOAP properties of each halo can be written with them, as ``properties``: each name must be a dataset of
     the SOAP catalogue, whose units are copied with it
 *   the lightcone's ``.metadata`` is written too, so the file records how it was made
@@ -147,9 +149,9 @@ lightcones, so it can be read with `LightconeIO <https://lightconeio.readthedocs
         write_halo_lightcone_file(
             f"lightcone_halos_{snap:04d}.hdf5",                             # one file per snapshot
             {name: values[keep] for name, values in halos.items()},         # the haloes of this snapshot
-            sim.soap_file(snap),                                            # their SOAP catalogue, for its metadata
-            {"SO/200_crit/TotalMass": m200c[keep]},                         # SOAP properties to write with them
-            halos.metadata,                                                 # the settings that made the lightcone
+            simulation=sim,                                                 # for their SOAP catalogue's metadata
+            properties={"SO/200_crit/TotalMass": m200c[keep]},              # SOAP properties to write with them
+            metadata=halos.metadata,                                        # the settings that made the lightcone
         )
 
 
@@ -157,10 +159,13 @@ lightcones, so it can be read with `LightconeIO <https://lightconeio.readthedocs
     Write one file per snapshot, so that LightconeIO's ``HaloLightconeFile`` can pair the haloes of a file with their
     SOAP catalogue (one file per snapshot). A file can hold the haloes of several snapshots, but ``HaloLightconeFile`` 
     then can't pair them with a catalogue, you will have to perform this step yourself, snapshot by snapshot, with 
-    ``Lightcone/SnapshotNumber`` and ``InputHalos/SOAPIndex``.
+    ``Lightcone/SnapshotNumber`` and ``InputHalos/SOAPIndex``. ``simulation=`` only writes the haloes of one snapshot,
+    give ``soap_filename`` to write those of several.
 
 
 Read a file back with LightconeIO, e.g. only the haloes within an angle of a direction:
+
+.. skip: next "reads the file of snapshot 123 of L400_m7, the testing fake simulation has no haloes for this snapshot"
 
 .. code-block:: python
 

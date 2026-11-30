@@ -116,8 +116,11 @@ parameter (0 by default). The sides of the square follow the transverse axes and
 (``square.side_axes``). :meth:`SnapshotSquareBeam.rotation_to` returns the angle needed to rotate :math:`e_1` to point 
 along a chosen direction, e.g. west, for a square with its sides along east-west and north-south:
 
+
 .. code-block:: python
 
+    import numpy as np
+    beam_vector = (1.0, 2.0, 3.0)
     west = np.cross(beam_vector, (0.0, 0.0, 1.0))
     rotation = SnapshotSquareBeam.rotation_to(beam_vector, west)
     square = SnapshotSquareBeam(sim, beam_vector, ang_side_length_deg=5.0, square_rotation_deg=rotation)
@@ -308,7 +311,7 @@ same as on disk, and the same particles and haloes are placed:
 
     beam = SnapshotBeam(sim, beam_vector=(1, 2, 3), ang_radius_deg=2.0)
     particles = beam.place_snapshot_particles_in_shell((0.05, 0.15), ["Masses"], particle_types="PartType1")
-    halos = beam.place_halos_in_shell(None, (0.05, 0.15))     # None: the simulation's own SOAP catalogues
+    halos = beam.place_halos_in_shell((0.05, 0.15))           # place haloes from the simulation's own SOAP catalogues
 
 The simulation's directory on the server is ``{box_res}/{sim_name}`` relative to the directory opened. Note that on
 the server FLAMINGOs **snapshot files are one directory deeper** (``snapshots/flamingo_0077/swift_snapshot_0077/...``).

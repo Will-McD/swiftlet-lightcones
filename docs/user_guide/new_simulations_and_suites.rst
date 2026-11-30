@@ -136,6 +136,8 @@ To add a suite for good, write its file into a directory of your own and list th
 
 The simulations of the suite are then found from their labels:
 
+.. skip: next "needs the suite file above in SWIFTLET_SUITES_DIR"
+
 .. code-block:: python
 
     from swiftlet import Simulation
@@ -169,7 +171,7 @@ Alternatively, for a single Python session only, make the :class:`SimulationSuit
     sim = Simulation.from_label("L0100N0512_my", "Fiducial")  # access sim from suite with labels
 
     # write new file for this suite (in SWIFTLET_SUITES_DIR) which can always be loaded the same as any installed suite
-    write_suite_file(MYSUITE, "/home/me/swiftlet_suites/mysuite.yaml")   
+    write_suite_file(MYSUITE, "~/swiftlet_suites/mysuite.yaml")
 
 
 The label patterns of the suites must not overlap. A label matching more than one suite, or none, raises a
@@ -185,7 +187,7 @@ into a directory of ``SWIFTLET_SUITES_DIR`` and edit the copy; it replaces the i
   
   from swiftlet.simulation_suites import FLAMINGO, write_suite_file
   
-  write_suite_file(FLAMINGO, "/home/me/swiftlet_suites/flamingo.yaml")   # then edit the file
+  write_suite_file(FLAMINGO, "~/swiftlet_suites/flamingo.yaml")   # then edit the file
 
 With an editable install of :mod:`swiftlet` (``pip install -e .``; see :doc:`../installation`), you can also edit the
 installed file, ``swiftlet/data/simulation_suites/flamingo.yaml``, directly. Without one, the installed files are 
@@ -362,6 +364,8 @@ numbered together, and we treat snipshots as snapshots because both are used to 
 
 These output lists can be accessed through a :class:`Simulation` object or directly if you pass the path to the file. 
 
+.. skip: next "/path/to/output_list.txt is a placeholder"
+
 .. code-block:: python
 
     from swiftlet import Simulation, output_redshifts
@@ -389,6 +393,8 @@ For simulations from an existing suite (COLIBRE and FLAMINGO) that keep their ou
 ``output_list.txt``, give the suite its path (either relative to a simulation's directory or absolute) as 
 ``output_list``. For example if a new COLIBRE simulation has an output list stored as 
 ``new_sim/settings/redshift_list.txt`` the Simulation can be pointed towards it:
+
+.. skip: next "NEW_SIM is not real"
 
 .. code-block:: python
  

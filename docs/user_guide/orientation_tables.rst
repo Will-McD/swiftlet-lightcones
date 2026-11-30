@@ -55,6 +55,8 @@ How a tile picks its row
 
 When placing a tile in the lightcone, the tile described by ``(nx, ny, nz)`` reads the row
 
+.. skip: next "a formula, not code to run"
+
 .. code-block:: python
 
     row = (nx * p1 + ny * p2 + nz * p3 + orientation_seed * p_seed) % number_of_rows
@@ -175,6 +177,11 @@ conditions than for the ``cube_quarter_spacing`` tables, the ``sphere_quarter_sp
 ``orientation_lock ="cube"``. 
 
 To use these tables to build lightcones:
+
+.. invisible-code-block: python
+
+    from swiftlet import Simulation, SnapshotAllSky
+    sim = Simulation.from_label("L1000N1800", "HYDRO_FIDUCIAL")
 
 .. code-block:: python
 

@@ -1,6 +1,6 @@
 #!/bin/env python
 """
-The square beam counterpart of ``snapshot_beam_zoom_on_haloes``: zoom on haloes with SnapshotSquareBeam lightcones.
+The square beam counterpart of ``snapshot_beam_zoom_on_halos``: zoom on haloes with SnapshotSquareBeam lightcones.
 """
 
 import argparse
@@ -14,14 +14,14 @@ from swiftlet.simulation_suites import Simulation
 from plot_settings import plot_settings
 
 # the halo search, the maps and the plot of the circular beam's example, in the same directory
-from snapshot_beam_zoom_on_haloes import (
+from snapshot_beam_zoom_on_halos import (
     PROPERTIES,
     SMOOTHING_MARGIN,
     comoving_distance_to_redshift,
-    find_candidate_haloes,
+    find_candidate_halos,
     halo_maps,
     plot_halo_zooms,
-    select_haloes,
+    select_halos,
     snapshot_boxsize,
     zoom_margin,
 )
@@ -71,7 +71,7 @@ def north_up_rotation(beam_vector):
     Returns the square_rotation_deg [deg] that turns a square beam so that north is up and east is left, matching
     healpy.
 
-    The direction is taken from healpy's own gnomonic projection, as snapshot_beam_zoom_on_haloes uses it, so the
+    The direction is taken from healpy's own gnomonic projection, as snapshot_beam_zoom_on_halos uses it, so the
     zooms of a square beam are drawn exactly as those of a circular one, also at the poles, where north is undefined.
 
     :param  beam_vector:    direction of the beam
@@ -151,7 +151,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--soap_dir", default=None, help="directory of the SOAP catalogues, by default <simulation>/SOAP-HBT"
     )
-    parser.add_argument("--n_haloes", type=int, default=3, help="number of haloes to zoom on")
+    parser.add_argument("--n_halos", type=int, default=3, help="number of haloes to zoom on")
     parser.add_argument("--log_mass", type=float, default=14.0, help="target log10(M200c / Msun) of the haloes")
     parser.add_argument("--log_mass_width", type=float, default=0.1, help="half width [dex] of the mass range")
     parser.add_argument("--z_max", type=float, default=0.2, help="largest redshift of the haloes")
@@ -162,7 +162,7 @@ if __name__ == "__main__":
         help="size [cMpc] of the HEALPix pixels at the halo, which sets the nside of each map",
     )
     parser.add_argument(
-        "--output_dir", default="./example_outputs/snapshot_square_beam_zoom_on_haloes", help="output directory"
+        "--output_dir", default="./example_outputs/snapshot_square_beam_zoom_on_halos", help="output directory"
     )
     args = parser.parse_args()
     plot_settings()
@@ -194,7 +194,7 @@ if __name__ == "__main__":
     print(
         f"\nHaloes with M200c within {args.log_mass_width} dex of 10^{args.log_mass:g} Msun, snapshots at z < {z_max}:"
     )
-    candidates = find_candidate_haloes(
+    candidates = find_candidate_halos(
         soap_format, simulation, z_max, (args.log_mass - args.log_mass_width, args.log_mass + args.log_mass_width)
     )
 
@@ -202,10 +202,10 @@ if __name__ == "__main__":
     # sqrt(2) times the half width of the square, and the depth of the slab
     zoom_radius = zoom_r200c * candidates["R200c"]
     margin = zoom_margin(candidates["R200c"], zoom_r200c, depth_r200c)
-    chosen = select_haloes(candidates, box_centre, cosmo, simulation, z_max, margin, args.n_haloes, args.log_mass)
+    chosen = select_halos(candidates, box_centre, cosmo, simulation, z_max, margin, args.n_halos, args.log_mass)
 
     # a square beam pointing at each halo, and its maps
-    zooms, haloes = [], []
+    zooms, halos = [], []
     for idx in chosen:
         halo = {name: values[idx] for name, values in candidates.items()}
         snap_nr = int(halo["SnapshotNumber"])
@@ -272,7 +272,7 @@ if __name__ == "__main__":
                 for name, values in maps.items()
             }
         )
-        haloes.append(
+        halos.append(
             {
                 "R200c": halo["R200c"],
                 "distance": distance,
@@ -284,7 +284,7 @@ if __name__ == "__main__":
 
     # a row of zooms for each halo
     output_filename = (
-        f"{output_dir}/snapshot_square_beam_zoom_on_{len(chosen)}_haloes.{simulation.box_res}.{simulation.name}.png"
+        f"{output_dir}/snapshot_square_beam_zoom_on_{len(chosen)}_halos.{simulation.box_res}.{simulation.name}.png"
     )
-    plot_halo_zooms(zooms, haloes, output_filename)
+    plot_halo_zooms(zooms, halos, output_filename)
     print(f"\nSaved as: {output_filename}")

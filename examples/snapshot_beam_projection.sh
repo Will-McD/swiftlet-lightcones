@@ -3,8 +3,8 @@
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=32
-#SBATCH -J snapshot_beam_zoom_on_haloes
-#SBATCH -o ./logs/snapshot_beam_zoom_on_haloes.out
+#SBATCH -J snapshot_beam_zoom_on_halos
+#SBATCH -o ./logs/snapshot_beam_zoom_on_halos.out
 #SBATCH -p cosma8
 #SBATCH -A dp004
 #SBATCH -t 06:00:00

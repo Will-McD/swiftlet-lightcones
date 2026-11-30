@@ -68,15 +68,33 @@ Run every style check:
    bash tools/style_check.sh --docs     # also build the docs with -W -n
 
 
+.. _testing-docs-code-blocks:
+
+Testing the code blocks of the documentation
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The Python code blocks of the documentation are run as tests with `Sybil <https://sybil.readthedocs.io>`_:
+
+.. code-block:: bash
+
+   python -m pytest docs                              # every page
+   python -m pytest docs/user_guide/projections.rst   # one page
+
+The blocks of a page run in order, sharing their names, in a new temporary directory, as a reader would run them. They
+read small fake FLAMINGO and COLIBRE simulations (``docs/fake_simulations.py``), with the labels the pages use, and
+``hdfstream.open`` reads the same files in place of the hdfstream server (``docs/conftest.py``). The fake simulations
+hold particles and haloes at random positions. 
+Note that this checks to see if the code blocks run and doesn't care about the correctness of their results.
+
 
 Testing how snapshots are read
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 The tests check not only what is placed but how files are read: each file is opened once, each cell is read
 once, and that there is a cap of 4 concurrent requests for accessing remote data. 
-The tests of not need to access any simulation data on disk or remotely:
+The tests of not need to access any simulation data on disk or remotely. 
 ``test_snapshot_lightcone_placement.py`` writes small fake simulation data products (snapshots, SOAP catalogues and 
-output lists) to a temporary directory for each test session, and these helpers in ``tests/`` do the rest.
+output lists) to a temporary directory for each test session and these helpers in ``tests/`` do the rest:
 
 .. list-table::
    :header-rows: 1
@@ -106,6 +124,8 @@ output lists) to a temporary directory for each test session, and these helpers 
 
 For example, to test that each row of particles in a file is only read once when building a lightcone:
 
+.. skip: next "only for demonstration purposes, do not run it takes too long"
+
 .. code-block:: python
 
     from read_counter import ReadCounter
@@ -132,5 +152,3 @@ take care to update where they are mentioned in the documentation:
 *   ``docs/glossary.rst``: the :term:`orientation table` entry
 *   ``docs/user_guide/repeated_objects.rst``, ``docs/user_guide/orientation.rst`` and ``docs/quickstart.rst``: anything
     that names the default or a table
-
-
