@@ -4,11 +4,11 @@ Halo lightcones
 .. currentmodule:: swiftlet.snapshot_lightcone
 
 A halo lightcone is built from a simulation's :term:`SOAP catalogues <SOAP catalogue>`, exactly as a particle lightcone is
-built from the snapshots. Every halo within a catalogue is treated as a particle with its position in the snapshot given 
-by the SOAP defined ``HaloCentre`` and is then placed into the lightcone the same way as any dark matter particle 
-in :mod:`swiftlet` (see :doc:`building_lightcones`). 
-This page covers how haloes are placed in the lightcone, matched with their SOAP properties and writing halo lightcone 
-files that LightconeIO can read. 
+built from the snapshots. Every halo within a catalogue is treated as a particle with its position in the snapshot given
+by the SOAP defined ``HaloCentre`` and is then placed into the lightcone the same way as any dark matter particle
+in :mod:`swiftlet` (see :doc:`building_lightcones`).
+This page covers how haloes are placed in the lightcone, matched with their SOAP properties and writing halo lightcone
+files that LightconeIO can read.
 
 Placing haloes
 --------------
@@ -19,7 +19,7 @@ catalogues of the same snapshots, give their paths as ``halo_format``, a format 
 disk, or relative to the server's directory for a remote simulation).
 
 With an ``observer_position`` (see :ref:`observer-position`), the haloes are moved with the same shift of every tile as
-the particles. Particles and haloes placed in the same shell share the observer only if they're gathered with the same 
+the particles. Particles and haloes placed in the same shell share the observer only if they're gathered with the same
 :term:`observer position`.
 
 .. code-block:: python
@@ -36,7 +36,7 @@ the particles. Particles and haloes placed in the same shell share the observer 
     beam = SnapshotBeam(simulation=sim, beam_vector=(1, 2, 3),  ang_radius_deg=5., orientation_lock="cube")
     beam_halos = beam.place_halos_in_shell((0.001, 0.3))  # place haloes into the beam lightcone
 
-The result is a :class:`LightconeOutput`, one row per halo placed, holding only what is needed to place the haloes in 
+The result is a :class:`LightconeOutput`, one row per halo placed, holding only what is needed to place the haloes in
 the lightcones and to map them back to their position in the SOAP catalogue:
 
 .. list-table::
@@ -60,7 +60,7 @@ the lightcones and to map them back to their position in the SOAP catalogue:
      - the halo's index as written in its SOAP catalogue
 
    * - ``InputHalos/SOAPIndex``
-     - the row of the halo in its snapshot's SOAP catalogue, so all other related properties can be mapped to the 
+     - the row of the halo in its snapshot's SOAP catalogue, so all other related properties can be mapped to the
        lightcone
 
 Its ``.metadata`` records the settings that made the halo lightcone (simulation, :term:`orientation table`, lock, seed,
@@ -72,14 +72,14 @@ lightcone several times, from different :term:`tiles <tile>` (see :doc:`repeated
 How the catalogues are read
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-SOAP catalogues are not sorted by :term:`cell`, so, unlike the particles of a snapshot, every halo of a catalogue is 
+SOAP catalogues are not sorted by :term:`cell`, so, unlike the particles of a snapshot, every halo of a catalogue is
 tested. Each catalogue is read once, and its haloes placed in every tile of its snapshot.
 
 *   ``soap_chunk_size`` sets the number of rows read at a time, to limit the memory used. If ``None``, each catalogue is
     read whole (in serial) or in one chunk per MPI rank.
 *   The :term:`gather step`, :meth:`SnapshotLightcone.gather_halo_catalogues`, finds the catalogues and tiles to read without
     reading any halo, from the cell :term:`metadata` of one snapshot only (the box and cell grid are the same in every
-    snapshot) and keeps what it found in a :class:`HaloShellRead`. 
+    snapshot) and keeps what it found in a :class:`HaloShellRead`.
     :meth:`place_halos_in_shell <SnapshotLightcone.place_halos_in_shell>` runs it, and reuses it if it has
     already been run with the same arguments (even if particles were placed in between).
 *   A SOAP catalogue missing on disk is filled by the catalogues of the neighbouring snapshots, with a
@@ -93,7 +93,7 @@ Halo properties from SOAP
 -------------------------
 
 Any other property of a halo is read from its SOAP catalogue using ``Lightcone/SnapshotNumber`` and
-``InputHalos/SOAPIndex``. :func:`read_soap_selected_rows <swiftlet.soap_reader.read_soap_selected_rows>` only reads the 
+``InputHalos/SOAPIndex``. :func:`read_soap_selected_rows <swiftlet.soap_reader.read_soap_selected_rows>` only reads the
 rows of a catalogue that have been passed to it:
 
 .. code-block:: python
@@ -155,10 +155,10 @@ lightcones, so it can be read with `LightconeIO <https://lightconeio.readthedocs
         )
 
 
-.. Note:: 
+.. Note::
     Write one file per snapshot, so that LightconeIO's ``HaloLightconeFile`` can pair the haloes of a file with their
-    SOAP catalogue (one file per snapshot). A file can hold the haloes of several snapshots, but ``HaloLightconeFile`` 
-    then can't pair them with a catalogue, you will have to perform this step yourself, snapshot by snapshot, with 
+    SOAP catalogue (one file per snapshot). A file can hold the haloes of several snapshots, but ``HaloLightconeFile``
+    then can't pair them with a catalogue, you will have to perform this step yourself, snapshot by snapshot, with
     ``Lightcone/SnapshotNumber`` and ``InputHalos/SOAPIndex``. ``simulation=`` only writes the haloes of one snapshot,
     give ``soap_filename`` to write those of several.
 
@@ -181,8 +181,8 @@ Read a file back with LightconeIO, e.g. only the haloes within an angle of a dir
 With MPI
 --------
 
-With MPI, the rows of the catalogues are distributed across the ranks, with each rank receiving ``soap_chunk_size`` 
-rows (see :doc:`parallel_and_hpc`). Each rank returns the haloes it placed unless ``redistribute_halos=True`` then all 
-haloes are shared evenly between the ranks. 
+With MPI, the rows of the catalogues are distributed across the ranks, with each rank receiving ``soap_chunk_size``
+rows (see :doc:`parallel_and_hpc`). Each rank returns the haloes it placed unless ``redistribute_halos=True`` then all
+haloes are shared evenly between the ranks.
 The example ``make_colibre_halo_lightcone.py`` builds an all-sky halo lightcone of COLIBRE L400_m7 (see
 :doc:`../examples`).

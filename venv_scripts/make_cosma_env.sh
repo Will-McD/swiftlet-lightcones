@@ -2,8 +2,8 @@
 #
 # Set up a virtual env on COSMA for SWIFTLET, using openmpi
 # and parallel HDF5.
-# The same as done for in LightconeIO with additional packages included 
-# for projections and generating new lightcones 
+# The same as done for in LightconeIO with additional packages included
+# for projections and generating new lightcones
 
 
 set -e

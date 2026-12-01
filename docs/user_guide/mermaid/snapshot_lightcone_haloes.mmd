@@ -7,7 +7,7 @@ flowchart TD
     B["halo_format: None for the<br/>simulation's soap_format (on<br/>disk, or on the server);<br/>comm = COMM_WORLD if None<br/>and more than one rank.<br/>comm is passed to the read<br/>step, not kept, and only its<br/>rank 0 prints (_mpi_call)"] --> C
     C{"the last HaloShellRead<br/>has the same settings?"} -- no --> G0
     C -- "yes: kept, even if<br/>particles were placed since<br/>(settings include the<br/>lightcone's ang_radius_deg)" --> P
- 
+
     subgraph GATHER ["Gather: makes a HaloShellRead"]
         G0["choose the snapshots with<br/>_shell_snapshots, as for particles<br/>(same tolerance, safety net and<br/>order), from the output_list.txt<br/>redshifts and the SOAP catalogues<br/>there (gaps filled with a warning,<br/>ValueError above the max spacing;<br/>FileNotFoundError if there are none)"] --> G0b{"any<br/>snapshots?"}
         G0b -- no --> GN["Haloes: no snapshots<br/>in the shell (an empty<br/>HaloShellRead is kept)"]
@@ -20,7 +20,7 @@ flowchart TD
 
     G4 --> G5["kept as last_shell, and<br/>for place_halos_in_shell<br/>to reuse"]
     G5 --> GX{"dry run<br/>only?"}
-    GN --> GX    
+    GN --> GX
     GX -- "yes: gather_halo_<br/>catalogues" --> GY("return the<br/>HaloCatalogueSpecs")
     GX -- no --> P
 

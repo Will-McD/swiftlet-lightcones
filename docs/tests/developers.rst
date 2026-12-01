@@ -6,9 +6,9 @@ Guidelines
 ----------
 
 Contributions are encouraged and always welcome.
-If you would like to contribute please read the 
-`contribution guidelines <https://github.com/Will-McD/swiftlet-lightcones/blob/main/CONTRIBUTING.md>`_ first and feel 
-free to use the additional developers tools summarised below. 
+If you would like to contribute please read the
+`contribution guidelines <https://github.com/Will-McD/swiftlet-lightcones/blob/main/CONTRIBUTING.md>`_ first and feel
+free to use the additional developers tools summarised below.
 
 In short, a contribution must:
 
@@ -38,16 +38,16 @@ Below is a list of tools (found in the ``tools/`` directory) used for setting up
        :doc:`../user_guide/environment_variables`)
 
    * - ``tools/make_installed_orientation_tables.py``
-     - Python script to generate all default orientation tables (installed with SWIFTLET) and write them to their 
+     - Python script to generate all default orientation tables (installed with SWIFTLET) and write them to their
        respective YAML files. This script can be edited to build and write new default tables.
 
-   * - ``tools/style_check.sh``
-     - runs the style checks of the repository's GitHub workflow (ruff, codespell, interrogate, flake8 and pydoclint)
-       and writes their output, which includes a report card to a log file (``./logs/style_check_<date>_<time>.log``)
+   * - ``.pre-commit-config.yaml``
+     - the style checks (ruff, codespell, flake8 and pydoclint) and docs build of the repository's GitHub
+       workflows, run as pre-commit hooks when committing and pushing (see `Style check`_)
 
    * - ``tools/check_docstring_summaries.py``
-     - checks the docstring conventions the other checks have no rules for: the summary line and the ``:type:`` lines. 
-       Specifically it checks that it is a full sentence ending with a full stop, followed by a blank line and every 
+     - checks the docstring conventions the other checks have no rules for: the summary line and the ``:type:`` lines.
+       Specifically it checks that it is a full sentence ending with a full stop, followed by a blank line and every
        ``:type:``, ``:vartype:`` and ``:rtype:`` line names types the docs can link to
 
    * - ``venv_scripts/make_venv.sh``, ``venv_scripts/make_cosma_env.sh``
@@ -60,12 +60,29 @@ Below is a list of tools (found in the ``tools/`` directory) used for setting up
 Style check
 ^^^^^^^^^^^
 
-Run every style check:
+The style checks are given in pre-commit hooks (``.pre-commit-config.yaml``) which includes: ruff's linter and
+formatter, codespell, flake8 docstring checks, a docstring summaries style check
+(``tools/check_docstring_summaries.py``), checks of whitespace, line endings, merge conflicts,  TOML and YAML files.
+
+Set up the pre-commit once per clone:
 
 .. code-block:: bash
 
-   bash tools/style_check.sh            # the style checks
-   bash tools/style_check.sh --docs     # also build the docs with -W -n
+   pip install pre-commit
+   pre-commit install
+
+These style checks are run on every changed file per ``git commit`` and every ``git push`` builds
+the docs the same way as the Docs workflow does (``sphinx-build -E -W -n``, so every warning and unresolved link is an
+error). The docs build needs SWIFTLET and the docs requirements installed (``pip install -e . -r
+docs/requirements.txt``).
+
+The style checks can be run with:
+
+.. code-block:: bash
+
+   pre-commit run --all-files                          # the commit checks
+   pre-commit run --all-files --hook-stage pre-push    # the docs build
+   pre-commit run --all-files > style.log 2>&1         # the commit checks, with their output in a log file
 
 
 .. _testing-docs-code-blocks:
@@ -83,7 +100,7 @@ The Python code blocks of the documentation are run as tests with `Sybil <https:
 The blocks of a page run in order, sharing their names, in a new temporary directory, as a reader would run them. They
 read small fake FLAMINGO and COLIBRE simulations (``docs/fake_simulations.py``), with the labels the pages use, and
 ``hdfstream.open`` reads the same files in place of the hdfstream server (``docs/conftest.py``). The fake simulations
-hold particles and haloes at random positions. 
+hold particles and haloes at random positions.
 Note that this checks to see if the code blocks run and doesn't care about the correctness of their results.
 
 
@@ -91,9 +108,9 @@ Testing how snapshots are read
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 The tests check not only what is placed but how files are read: each file is opened once, each cell is read
-once, and that there is a cap of 4 concurrent requests for accessing remote data. 
-The tests of not need to access any simulation data on disk or remotely. 
-``test_snapshot_lightcone_placement.py`` writes small fake simulation data products (snapshots, SOAP catalogues and 
+once, and that there is a cap of 4 concurrent requests for accessing remote data.
+The tests of not need to access any simulation data on disk or remotely.
+``test_snapshot_lightcone_placement.py`` writes small fake simulation data products (snapshots, SOAP catalogues and
 output lists) to a temporary directory for each test session and these helpers in ``tests/`` do the rest:
 
 .. list-table::
@@ -139,7 +156,7 @@ For example, to test that each row of particles in a file is only read once when
 Changing the installed orientation tables
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-The installed (and default) tables are listed in several places. If you add, remove or change any of these tables please 
+The installed (and default) tables are listed in several places. If you add, remove or change any of these tables please
 take care to update where they are mentioned in the documentation:
 
 *   ``swiftlet/snapshot_orientation.py``: ``INSTALLED_ORIENTATION_TABLES`` and, for a new default,

@@ -58,4 +58,3 @@ colibre_z_label=$(printf "z_%.3f_%.3f" ${colibre_zmin} ${colibre_zmax})
 python3 ./examples/snapshot_number_density_comparison.py --plot_files \
     "${output_dir}/dark_matter_number_density_seeds.L1000N1800.HYDRO_FIDUCIAL.${flamingo_z_label}.txt" \
     "${output_dir}/dark_matter_number_density_seeds.L0400N3008.Thermal.${colibre_z_label}.txt"
-

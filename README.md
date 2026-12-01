@@ -33,8 +33,8 @@ swiftlet-configure           # downloads the FLAMINGO shell redshift files and s
 ```
 
 MPI is optional: leave out `mpi` to build lightcones in serial only. On COSMA, use `venv_scripts/make_cosma_env.sh`
-instead, which uses COSMA's MPI builds of mpi4py and h5py. See the 
-[installation guide](https://swiftlet-lightcones.readthedocs.io/en/latest/installation.html) for MPI support, the number 
+instead, which uses COSMA's MPI builds of mpi4py and h5py. See the
+[installation guide](https://swiftlet-lightcones.readthedocs.io/en/latest/installation.html) for MPI support, the number
 of threads and the optional data files.
 
 ## Quick example
@@ -87,9 +87,9 @@ pip install -e ".[test]"
 python -m pytest tests
 ```
 
-See [Tests](https://swiftlet-lightcones.readthedocs.io/en/latest/tests/test_summary.html) for what each test file checks 
+See [Tests](https://swiftlet-lightcones.readthedocs.io/en/latest/tests/test_summary.html) for what each test file checks
 and how to run the MPI tests.
- 
+
 
 </details>
 
@@ -100,24 +100,24 @@ and how to run the MPI tests.
 
 </summary>
 
-Contributions are welcome as pull requests; please read 
-[CONTRIBUTING.md](https://github.com/Will-McD/swiftlet-lightcones/blob/main/CONTRIBUTING.md) first. The documentation is 
-in [`docs/`](https://github.com/Will-McD/swiftlet-lightcones/tree/main/docs) and is built by Read the Docs from this 
+Contributions are welcome as pull requests; please read
+[CONTRIBUTING.md](https://github.com/Will-McD/swiftlet-lightcones/blob/main/CONTRIBUTING.md) first. The documentation is
+in [`docs/`](https://github.com/Will-McD/swiftlet-lightcones/tree/main/docs) and is built by Read the Docs from this
 repository.
 
 </details>
 
 <details>
 <summary>
-    
+
 ## Use of AI
 
 </summary>
 
-We acknowledge the assistance of AI (Claude Code, Anthropic 2026) in writing (and formatting) the documentation (the 
-docstrings, the pages in `docs/` and this `README.md`), the test suite (`tests/`), the general set-up scripts 
-(`swiftlet/threads.py`, `swiftlet/config.py` and `swiftlet/__init__.py`), the diagram examples (`examples/diagrams/`) 
-and the placement examples (`examples/snapshot_beam_halo_placement.py`, `examples/snapshot_beam_particle_placement.py` 
+We acknowledge the assistance of AI (Claude Code, Anthropic 2026) in writing (and formatting) the documentation (the
+docstrings, the pages in `docs/` and this `README.md`), the test suite (`tests/`), the general set-up scripts
+(`swiftlet/threads.py`, `swiftlet/config.py` and `swiftlet/__init__.py`), the diagram examples (`examples/diagrams/`)
+and the placement examples (`examples/snapshot_beam_halo_placement.py`, `examples/snapshot_beam_particle_placement.py`
 and `examples/snapshot_number_density_comparison.py`).
 All use of AI was supervised and any contribution to this module was first vetted by humans.
 
@@ -130,9 +130,8 @@ All use of AI was supervised and any contribution to this module was first vette
 
 </summary>
 
-SWIFTLET is free software, you can redistribute and/or modify it under the terms of the GNU General Public License as 
+SWIFTLET is free software, you can redistribute and/or modify it under the terms of the GNU General Public License as
 published by the Free Software Foundation, version 3 or later of the License, See [LICENSE](https://github.com/Will-McD/swiftlet-lightcones/blob/main/LICENSE).
 
 
 </details>
-

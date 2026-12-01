@@ -23,10 +23,10 @@ documentation in :mod:`swiftlet.snapshot_lightcone`.
    ~snapshot_lightcone.FilePlan
    ~snapshot_lightcone.write_halo_lightcone_file
 
-Simulations 
+Simulations
 -----------
 
-The main classes and functions for accessing the snapshots and halo catalogues of the COLIBRE or FLAMINGO simulations. 
+The main classes and functions for accessing the snapshots and halo catalogues of the COLIBRE or FLAMINGO simulations.
 
 .. autosummary::
    :nosignatures:
@@ -102,9 +102,8 @@ Set-up and files
 .. autosummary::
    :toctree: generated
    :recursive:
-   
+
    table_files
    config
    mpi_support
    threads
-   

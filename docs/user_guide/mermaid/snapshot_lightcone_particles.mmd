@@ -7,7 +7,7 @@ flowchart TD
     A2("gather_files(particle_type,<br/>lightcone_redshift_range,<br/>use_snapshots)<br/>serial only") --> E0
     C["property_names needed<br/>(TypeError if None);<br/>particle_types: one or a list.<br/>Serial if comm is None, otherwise<br/>MPI: comm is passed to the read<br/>step, not kept, and only its<br/>rank 0 prints (_mpi_call)"] --> D
     C2["one cell metadata cache<br/>for the call, shared by<br/>its particle types"] --> D
-    
+
     D{{"for each<br/>particle type"}} --> E0
 
     subgraph SNAPS ["Choose the snapshots: _shell_snapshots, the same for haloes"]
