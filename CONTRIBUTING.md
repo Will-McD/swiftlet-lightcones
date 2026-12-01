@@ -1,15 +1,18 @@
 # Contribution policy
 
-Contributions should come as a pull request submitted to the Git repository. 
+Contributions should come as a pull request submitted to the Git repository.
 
 Contributions are encouraged and always welcome, but should abide by the following criteria:
 
 * Your contributions pass the automated test suite (`pytest`).
 * Where appropriate, you include new tests for any new functionality added by your contributions.
-* Your contributions include docstrings in the Sphinx/reStructuredText style that pass the inbuilt style checks. 
-* Your contributions are formatted with the `ruff` formatter and pass the `ruff` style checks. 
-* Your contributions are fully documented with required text added to `./docs`. 
-* Declare the use of AI-assisted development. 
+* Your contributions include docstrings in the Sphinx/reStructuredText style that pass the inbuilt style checks.
+* Your contributions are formatted with the `ruff` formatter and pass the pre-commit style checks. Set up the pre-commit
+  hooks once per clone (`pip install pre-commit` then `pre-commit install`). Every commit formats and checks the
+  files it changes, and every push also builds the docs. The same checks run on every pull request, which can
+  only be merged when they pass.
+* Your contributions are fully documented with required text added to `./docs`.
+* Declare the use of AI-assisted development.
 
 
 ## Human oversight and autonomous contributions

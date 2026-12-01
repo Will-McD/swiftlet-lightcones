@@ -50,7 +50,7 @@ if ! command -v mpiexec > /dev/null; then
     pip install mpich
 fi
 
-# check that the package and its compiled dependencies load, so a broken build fails 
+# check that the package and its compiled dependencies load, so a broken build fails
 if ! python -c "import swiftlet.snapshot_lightcone, healpy, h5py; from mpi4py import MPI"; then
     echo "Error: SWIFTLET or one of its dependencies can't be imported in ${venv_name} (see the error above)" >&2
     if newer_than_wheels python; then

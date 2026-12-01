@@ -72,4 +72,3 @@ Full reference
 .. autoexception:: {{ item }}
    :show-inheritance:
 {% endfor %}
-

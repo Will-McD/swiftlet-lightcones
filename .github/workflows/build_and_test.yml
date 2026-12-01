@@ -1,8 +1,8 @@
 #
 # Build SWIFTLET
 #
-# The style checks are in styles.yml and the documentation build in docs.yml. 
-# This workflow only stops on the errors that mean the code can't run 
+# The style checks are in styles.yml and the documentation build in docs.yml.
+# This workflow only stops on the errors that mean the code can't run
 # (syntax errors and undefined names), then installs SWIFTLET and runs the tests.
 #
 

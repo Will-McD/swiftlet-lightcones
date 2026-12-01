@@ -29,8 +29,6 @@ jobs:
   docs:
     name: Documentation build (sphinx-build -W -n)
     runs-on: ubuntu-latest
-    # report without failing until the existing warnings are fixed. Remove this line then
-    continue-on-error: true
 
     steps:
     - uses: actions/checkout@v4

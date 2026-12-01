@@ -32,7 +32,7 @@ SWIFTLET builds custom lightcones from SWIFT simulations outputs.
       :link-type: doc
       :class-card: sd-shadow-sm
 
-      Worked examples & HPC job scripts. 
+      Worked examples & HPC job scripts.
 
    .. grid-item-card:: :octicon:`code;1.5em;sd-mr-1` API reference
       :link: api/index
@@ -46,7 +46,7 @@ SWIFTLET builds custom lightcones from SWIFT simulations outputs.
       :link-type: doc
       :class-card: sd-shadow-sm
 
-      Information on the test suite, plus developer guidelines & tools. 
+      Information on the test suite, plus developer guidelines & tools.
 
 .. toctree::
    :hidden:

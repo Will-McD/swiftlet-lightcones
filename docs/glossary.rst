@@ -9,14 +9,14 @@ detail.
 
    all-sky lightcone
       A lightcone covering the whole sky around the observer, built with
-      :class:`SnapshotAllSky <swiftlet.snapshot_lightcone.SnapshotAllSky>`. Because of its volume, it should be built in 
+      :class:`SnapshotAllSky <swiftlet.snapshot_lightcone.SnapshotAllSky>`. Because of its volume, it should be built in
       thin redshift :term:`shells <shell>` (see :doc:`user_guide/building_lightcones`).
 
    beam
-      Also referred to as a **lightcone beam** or a **beam lightcone**: A cone or a square pyramid (see 
+      Also referred to as a **lightcone beam** or a **beam lightcone**: A cone or a square pyramid (see
       :term:`square beam`) within the all-sky lightcone around a direction (the ``beam_vector``), built with
-      :class:`SnapshotBeam <swiftlet.snapshot_lightcone.SnapshotBeam>` or  
-      :class:`SnapshotSquareBeam <swiftlet.snapshot_lightcone.SnapshotSquareBeam>`. 
+      :class:`SnapshotBeam <swiftlet.snapshot_lightcone.SnapshotBeam>` or
+      :class:`SnapshotSquareBeam <swiftlet.snapshot_lightcone.SnapshotSquareBeam>`.
       A beam is exactly the part of the :term:`all-sky lightcone` with the same :term:`orientation table`,
       :term:`orientation lock` and :term:`orientation seed` inside its cone or pyramid (see
       :ref:`beams-are-part-of-the-all-sky-lightcone` and :ref:`circular-and-square-beams`).
@@ -29,59 +29,59 @@ detail.
    cell
       One of the cubes a SWIFT snapshot's box is divided into, with the same number of cells along each axis (a
       multiple of 8 for SWIFTLET), each with its particles stored together. SWIFTLET selects the cells inside a
-      lightcone before reading any particle, and a :term:`tile` moves its cells whole. See the description of the top 
-      level cells in :doc:`user_guide/methods_overview`. 
+      lightcone before reading any particle, and a :term:`tile` moves its cells whole. See the description of the top
+      level cells in :doc:`user_guide/methods_overview`.
 
-   cell shift 
-      Also referred to as a **shift** or **periodic (cell) shift**: The periodic shift of an :term:`orientation`, in 
-      eighths of the box along each axis (``0``, ``±1``, ``±2``, ``±3`` or ``4``), converted to whole 
+   cell shift
+      Also referred to as a **shift** or **periodic (cell) shift**: The periodic shift of an :term:`orientation`, in
+      eighths of the box along each axis (``0``, ``±1``, ``±2``, ``±3`` or ``4``), converted to whole
       :term:`cells <cell>` with the snapshots' number of cells per axis (see :doc:`user_guide/orientation_tables`).
 
    clashing pair
-      Also called a **clash**, **contacting pair** or **clashing cells**: two copies (replicas) of the same :term:`cell` 
-      (i.e. same ID number in the initial snapshot box) in different :term:`tiles <tile>` that are in contact with each 
-      other along the face where the two neighbouring :term:`tiles <tile>` meet. The two copies of the cell are 
+      Also called a **clash**, **contacting pair** or **clashing cells**: two copies (replicas) of the same :term:`cell`
+      (i.e. same ID number in the initial snapshot box) in different :term:`tiles <tile>` that are in contact with each
+      other along the face where the two neighbouring :term:`tiles <tile>` meet. The two copies of the cell are
       populated by the same or adjacent snapshots, where the boundary between their redshift ranges passes between
       them (the same region of the box at two neighbouring output times). The default :term:`orientation table` rules
       both out across the faces between tiles; with ``"sphere"`` they can still happen across the spheres between
-      :term:`layers <layer>`, inside the tiles, unless the table is ``sphere_quarter_spacing``. 
-      :func:`find_close_cell_repeats <swiftlet.repeat_check.find_close_cell_repeats>` reports those from the same or 
-      adjacent snapshots (see :doc:`user_guide/repeated_objects`). In the code and its reports they keep the name *touching*, 
+      :term:`layers <layer>`, inside the tiles, unless the table is ``sphere_quarter_spacing``.
+      :func:`find_close_cell_repeats <swiftlet.repeat_check.find_close_cell_repeats>` reports those from the same or
+      adjacent snapshots (see :doc:`user_guide/repeated_objects`). In the code and its reports they keep the name *touching*,
       e.g. ``nr_touching``, the ``touching`` column of the pairs and ``report.touching``.
-   
+
    contacting pair
       See :term:`clashing pair`.
 
    clash
       See :term:`clashing pair`.
-   
-   close repeat 
+
+   close repeat
       Two copies of the same structure, from different :term:`tiles <tile>`, closer together than the periodicity of
       the box would allow: a :term:`clashing pair` or a :term:`line of sight pair`. They happen where the
       :term:`orientation` changes (see :doc:`user_guide/repeated_objects`).
 
    exact periodic replica
-      A copy of the snapshot box that is not re-oriented (``orientation_table="no_reorientation"``), so the same 
-      structures repeat every box length in every direction. Within a :term:`layer` of ``"cube"`` or ``"sphere"``, the 
+      A copy of the snapshot box that is not re-oriented (``orientation_table="no_reorientation"``), so the same
+      structures repeat every box length in every direction. Within a :term:`layer` of ``"cube"`` or ``"sphere"``, the
       tiles are exact periodic replicas of each other (see :doc:`user_guide/repeated_objects`).
 
    ExpansionFactor
-      The expansion factor or **scale factor**, :math:`a = 1/(1+z)`, at a particle's or halo's comoving distance from 
-      the observer. ``ExpansionFactors`` for particles and ``Lightcone/ExpansionFactor`` for haloes. It is determined by 
-      the comoving distance from the observer not from the snapshot the object came from. The term expansion factor has 
-      been adopted over scale factor to remain consistent with 
-      `LightconeIO <https://lightconeio.readthedocs.io/en/latest/>`_ . 
+      The expansion factor or **scale factor**, :math:`a = 1/(1+z)`, at a particle's or halo's comoving distance from
+      the observer. ``ExpansionFactors`` for particles and ``Lightcone/ExpansionFactor`` for haloes. It is determined by
+      the comoving distance from the observer not from the snapshot the object came from. The term expansion factor has
+      been adopted over scale factor to remain consistent with
+      `LightconeIO <https://lightconeio.readthedocs.io/en/latest/>`_ .
 
    fingerprint
-      The unique identifier for an :term:`orientation table`. A short hash of the contents of an 
-      :term:`orientation table`, recorded in the lightcone's :term:`metadata` and in table files, so the same tables 
+      The unique identifier for an :term:`orientation table`. A short hash of the contents of an
+      :term:`orientation table`, recorded in the lightcone's :term:`metadata` and in table files, so the same tables
       can be recognised whatever their file is called (see :doc:`user_guide/orientation_tables`).
 
    gather step
-      The first step of populating a lightcone from the snapshots (particles and haloes). This step includes finding the 
-      snapshots that fill the redshift range of the lightcone, the :term:`pieces <piece>` of the lightcone (the 
+      The first step of populating a lightcone from the snapshots (particles and haloes). This step includes finding the
+      snapshots that fill the redshift range of the lightcone, the :term:`pieces <piece>` of the lightcone (the
       :term:`tiles <tile>` each snapshot covers), and the :term:`cells <cell>` and :term:`files to read <file to read>`
-      (see :doc:`user_guide/building_lightcones`). It uses only the snapshots' cell metadata, so no particle data is 
+      (see :doc:`user_guide/building_lightcones`). It uses only the snapshots' cell metadata, so no particle data is
       read, and records what it found in :term:`last_shell`.
 
    halo lightcone file
@@ -105,12 +105,12 @@ detail.
       See :term:`metadata`.
 
    LightconeOutput
-      What the placing methods return. The :class:`LightconeOutput <swiftlet.snapshot_lightcone.LightconeOutput>` is a 
-      dictionary of unyt arrays, one row per particle or halo, with the lightcone's :term:`metadata`. 
+      What the placing methods return. The :class:`LightconeOutput <swiftlet.snapshot_lightcone.LightconeOutput>` is a
+      dictionary of unyt arrays, one row per particle or halo, with the lightcone's :term:`metadata`.
 
    line of sight pair
       Two copies of the same :term:`cell` that could hold copies of the same particles (and haloes) within ``angle_deg``
-      (1° by default) of each other on the sky and closer than ``max_los_separation`` (a box length by default) along 
+      (1° by default) of each other on the sky and closer than ``max_los_separation`` (a box length by default) along
       the line of sight, reported by :func:`find_close_cell_repeats <swiftlet.repeat_check.find_close_cell_repeats>`. No
       :term:`orientation table` can rule them out (see :doc:`user_guide/repeated_objects`).
 
@@ -127,14 +127,14 @@ detail.
       :ref:`observer-position`).
 
    orientation
-      How a :term:`tile` is rearranged from the initial snapshot box. The cells of the snapshot box are periodically 
-      shifted (:term:`cell shift`) and reflected along each axis, then quarter turns are made about each axis 
-      (given by one row of the :term:`orientation table`), producing a new arrangement or orientation of the initial 
+      How a :term:`tile` is rearranged from the initial snapshot box. The cells of the snapshot box are periodically
+      shifted (:term:`cell shift`) and reflected along each axis, then quarter turns are made about each axis
+      (given by one row of the :term:`orientation table`), producing a new arrangement or orientation of the initial
       snapshot box, which is then placed as a tile in the lightcone.
-      
+
    orientation lock
       Or **lock**, ``orientation_lock``: which :term:`tiles <tile>` share an :term:`orientation`.  ``None`` (or
-      ``"none"``) every tile has its own :term:`orientation`; ``"cube"`` and ``"sphere"``: every tile of a :term:`layer` 
+      ``"none"``) every tile has its own :term:`orientation`; ``"cube"`` and ``"sphere"``: every tile of a :term:`layer`
       shares the same :term:`orientation` (see :doc:`user_guide/orientation`).
 
    orientation seed
@@ -142,7 +142,7 @@ detail.
       same seed, lock, tables and snapshots give the same lightcone.
 
    orientation table
-      The three tables (``QuarterTurns``, ``Reflections`` and ``CellShifts``) whose rows are the 
+      The three tables (``QuarterTurns``, ``Reflections`` and ``CellShifts``) whose rows are the
       :term:`orientations <orientation>` the tiles take, stored as YAML files (see :term:`installed tables`)
 
    default tables
@@ -151,13 +151,13 @@ detail.
    installed tables
       The :term:`orientation tables <orientation table>` installed with the package: ``default``,
       ``no_reorientation``, ``cube_quarter_spacing`` and ``sphere_quarter_spacing`` (see
-      :doc:`user_guide/orientation_tables`). ``default`` is the default option of 
-      :class:`SnapshotLightcone <swiftlet.snapshot_lightcone.SnapshotLightcone>`, that is used when a table is not 
-      specified. 
+      :doc:`user_guide/orientation_tables`). ``default`` is the default option of
+      :class:`SnapshotLightcone <swiftlet.snapshot_lightcone.SnapshotLightcone>`, that is used when a table is not
+      specified.
 
    piece
       One (snapshot, tile) part of a lightcone :term:`shell`, found by the :term:`gather step`. The part of a
-      snapshot's redshift range that covers one :term:`tile` (with ``"sphere"``, one layer of a tile). 
+      snapshot's redshift range that covers one :term:`tile` (with ``"sphere"``, one layer of a tile).
       Listed in ``last_shell.pieces``. (The pieces of
       :meth:`iter_file_pieces <swiftlet.snapshot_lightcone.SnapshotLightcone.iter_file_pieces>` are smaller: the
       particles of one :term:`batch` of a file placed in one tile.)
@@ -202,7 +202,7 @@ detail.
    last_shell
       What the last :term:`gather step` of a lightcone found: a
       :class:`ShellRead <swiftlet.snapshot_lightcone.ShellRead>` for particles or a
-      :class:`HaloShellRead <swiftlet.snapshot_lightcone.HaloShellRead>` for haloes, with its snapshots, 
+      :class:`HaloShellRead <swiftlet.snapshot_lightcone.HaloShellRead>` for haloes, with its snapshots,
       :term:`pieces <piece>`, :term:`files to read <file to read>` and cells. Each call makes a new one; only the
       :term:`cell metadata` is kept from one call to the next (see :doc:`user_guide/building_lightcones`).
 
@@ -215,10 +215,10 @@ detail.
       ``lightcone_redshift_range``. Within it, each snapshot fills its own :term:`snapshot redshift range`.
 
    snapshot redshift range
-      The redshifts a snapshot fills in a lightcone, given by the range in redshift between the midpoints of 
-      neighbouring snapshots' redshifts. The minimum redshift filled by the final snapshot is set by the snapshots own 
+      The redshifts a snapshot fills in a lightcone, given by the range in redshift between the midpoints of
+      neighbouring snapshots' redshifts. The minimum redshift filled by the final snapshot is set by the snapshots own
       output redshift (:math:`z=0`) and the inverse is true for the first snapshot. A missing snapshot's range is filled
-      by its neighbours, with a warning as long as the snapshots filling a shell are less than 0.1 
+      by its neighbours, with a warning as long as the snapshots filling a shell are less than 0.1
       (or :envvar:`SWIFTLET_MAX_SNAPSHOT_SPACING`) apart in redshift (see :ref:`max-snapshot-spacing`).
 
    SOAP catalogue
@@ -241,4 +241,3 @@ detail.
 
    touching pair
       Or **touching cells**: see :term:`clashing pair`.
-

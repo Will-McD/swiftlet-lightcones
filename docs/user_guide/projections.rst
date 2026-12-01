@@ -1,22 +1,22 @@
 Lightcone projections
 =====================
 
-The :mod:`swiftlet.lightcone_projections` module makes projections of any particle lightcone. These tools can be useful 
-for visualising the cosmic web and the redshift evolution of different particle properties within the lightcone. 
+The :mod:`swiftlet.lightcone_projections` module makes projections of any particle lightcone. These tools can be useful
+for visualising the cosmic web and the redshift evolution of different particle properties within the lightcone.
 
-This page contains an example of how to make a projection of the surface density of a particle lightcone built from the 
-snapshots of the L400_m7 COLIBRE simulation. 
+This page contains an example of how to make a projection of the surface density of a particle lightcone built from the
+snapshots of the L400_m7 COLIBRE simulation.
 
 .. currentmodule:: swiftlet.lightcone_projections
 
 Project particles in a slice
 ----------------------------
 
-:class:`BeamProjection` makes projections of a slice through a beam of a lightcone using the 
+:class:`BeamProjection` makes projections of a slice through a beam of a lightcone using the
 `swiftsimio.visualisation.projection <https://swiftsimio.readthedocs.io/en/latest/visualisation/projection.html>`_
-submodule backends. The particles can come from the FLAMINGO particle lightcones (a path, or ``lightcone_io`` particle 
+submodule backends. The particles can come from the FLAMINGO particle lightcones (a path, or ``lightcone_io`` particle
 data) or from a snapshot using :class:`SnapshotBeam <swiftlet.snapshot_lightcone.SnapshotBeam>`,
-:class:`SnapshotSquareBeam <swiftlet.snapshot_lightcone.SnapshotSquareBeam>` and 
+:class:`SnapshotSquareBeam <swiftlet.snapshot_lightcone.SnapshotSquareBeam>` and
 :class:`SnapshotAllSky <swiftlet.snapshot_lightcone.SnapshotAllSky>`.
 
 As shown in the example below, to make a projection:
@@ -26,10 +26,10 @@ As shown in the example below, to make a projection:
   1.    A beam within the lightcone (i.e. pass a ``vector``, ``angular_diameter`` and ``lightcone_redshift_range``
         that define the beam).
   2.    The thickness of the slice through the beam (``slice_thickness``).
-  3.    Either a cosmology object for the simulation corresponding to the intended lightcone data, or a path to a 
+  3.    Either a cosmology object for the simulation corresponding to the intended lightcone data, or a path to a
         snapshot of the same simulation.
 
-  Note that the projected beam and the corresponding particles are rotated to lie along the x-axis, so the slice is 
+  Note that the projected beam and the corresponding particles are rotated to lie along the x-axis, so the slice is
   always through the middle of the beam, along the z-axis.
 
 * **Add particles to the slice:** add the lightcone particle data (or an equivalent dictionary
@@ -39,7 +39,7 @@ As shown in the example below, to make a projection:
 * **Project selected properties:** for a given particle type in the slice, create a projection
   of the selected properties (in the assigned units) using :meth:`BeamProjection.project_properties`.
   The slice is projected with the `swiftsimio.visualisation.projection <https://swiftsimio.readthedocs.io/en/latest/visualisation/projection.html>`_
-  submodule backends, but in the shape of the slice. Gas particles use their own smoothing lengths, and smoothing 
+  submodule backends, but in the shape of the slice. Gas particles use their own smoothing lengths, and smoothing
   lengths are generated for dark matter.
 
 
@@ -50,7 +50,7 @@ As shown in the example below, to make a projection:
     sim = Simulation.from_label("L0400N3008", "Thermal") # L400m7 COLIBRE, Thermal AGN
     cosmo = SnapshotCosmology.from_simulation(sim)        # its cosmology
 
-    # build the particle lightcone: 
+    # build the particle lightcone:
     snap_beam = SnapshotBeam(
         simulation=sim,
         beam_vector=(0,0,1),         # point the beam along the z-axis
@@ -91,13 +91,13 @@ As shown in the example below, to make a projection:
     gas_surface_density = lc_slice.project_properties(["Masses"], ptype="Gas", assign_units=["Msun"])[0]
     dm_surface_density = lc_slice.project_properties(["Masses"], ptype="DM", assign_units=["Msun"])[0]
     total_surface_density = gas_surface_density + dm_surface_density
-    
+
 :meth:`project_properties <BeamProjection.project_properties>` returns one image per property (``unyt`` arrays):
 
 * **Default:** the surface density of each property.
 * **weight:** the weighted mean, :math:`\sum(q w) / \sum(w)`, and zero where there is no weight.
-* **Other options:** ``resolution`` sets the number of pixels along each axis, and ``periodic`` (default ``False``) 
-  treats the box as periodic. ``parallel`` uses SWIFTsimIO's parallel projection backend. Other properties can be added 
+* **Other options:** ``resolution`` sets the number of pixels along each axis, and ``periodic`` (default ``False``)
+  treats the box as periodic. ``parallel`` uses SWIFTsimIO's parallel projection backend. Other properties can be added
   to the slice with :meth:`BeamProjection.add_property_to_slice`.
 
 
@@ -105,7 +105,7 @@ Plotting beams
 --------------
 
 :meth:`BeamProjection.split_beam_plot` draws the beam as a wedge in comoving distance and angle, with redshift, comoving
-distance and angular radius axes. The beam can be split into several wedges, each showing a different particle type 
+distance and angular radius axes. The beam can be split into several wedges, each showing a different particle type
 and/or property:
 
 .. code-block:: python
@@ -122,10 +122,10 @@ and/or property:
         filename="colibre_beam.png",                        # save image to this file
     )
 
-It either draws a new figure or adds each wedge to an existing axes, then returns the figure, the axes and the image of 
-each wedge. Other keyword arguments style the wedges, ticks, labels and grid lines (see 
-:meth:`BeamPlot.add_wedge <swiftlet.beam_plotting.BeamPlot.add_wedge>` and 
+It either draws a new figure or adds each wedge to an existing axes, then returns the figure, the axes and the image of
+each wedge. Other keyword arguments style the wedges, ticks, labels and grid lines (see
+:meth:`BeamPlot.add_wedge <swiftlet.beam_plotting.BeamPlot.add_wedge>` and
 :meth:`BeamPlot.add_beam_axes <swiftlet.beam_plotting.BeamPlot.add_beam_axes>`).
 
-The plotting is done by :class:`BeamPlot <swiftlet.beam_plotting.BeamPlot>`, which can also be used on its own with a 
+The plotting is done by :class:`BeamPlot <swiftlet.beam_plotting.BeamPlot>`, which can also be used on its own with a
 cosmology, angular diameter, redshift range and the extent of the images.

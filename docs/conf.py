@@ -103,8 +103,6 @@ html_theme_options = {
 }
 html_title = "SWIFTLET"
 
-# mermaid flowcharts (docs/user_guide/diagrams/*.mmd): their natural height at the page's width, instead of a fixed
-# 500px that shrinks the tall ones; the button on each chart opens it full screen
 mermaid_height = "auto"
 
 # wrap the text in table cells, which the theme otherwise keeps on one line
