@@ -1,15 +1,15 @@
 Installation
 ============
 
-Clone the repository, then either build a new virtual environment with everything SWIFTLET needs, or install it into an 
-environment you already have. Both routes download two small .txt files containing the FLAMINGO lightcone shell redshifts 
+Clone the repository, then either build a new virtual environment with everything SWIFTLET needs, or install it into an
+environment you already have. Both routes download two small .txt files containing the FLAMINGO lightcone shell redshifts
 into the environment, and export their paths whenever the environment is activated.
 
 New virtual environment
 -----------------------
 
 From anywhere, make a virtual environment containing SWIFTLET (in editable mode), its dependencies, the dependencies of
-the `examples <https://github.com/Will-McD/swiftlet-lightcones/tree/main/examples>`_ , tests, MPI support (see 
+the `examples <https://github.com/Will-McD/swiftlet-lightcones/tree/main/examples>`_ , tests, MPI support (see
 :ref:`mpi-support`), and the shell redshift files:
 
 .. code-block:: bash
@@ -45,7 +45,7 @@ To install only the additional requirements of the examples, tests or building t
    pip install -e ".[test]"         # requirements of the tests
    pip install -e ".[docs]"         # requirements of building the documentation (see docs/requirements.txt)
 
-Keep the ``-e`` (editable install): without it, pip copies the package into the environment, and changes to the 
+Keep the ``-e`` (editable install): without it, pip copies the package into the environment, and changes to the
 repository (e.g. after ``git pull``) are not used until it is installed again.
 
 
@@ -55,13 +55,20 @@ repository (e.g. after ``git pull``) are not used until it is installed again.
 Use with COSMA
 --------------
 
-This step only applies if you have access to `COSMA <https://cosma.readthedocs.io/en/latest/index.html>`_. On COSMA, 
-build the virtual environment with COSMA's pre-built wheels of mpi4py and h5py, which match its MPI and parallel HDF5 
+This step only applies if you have access to `COSMA <https://cosma.readthedocs.io/en/latest/index.html>`_. On COSMA,
+build the virtual environment with COSMA's pre-built wheels of mpi4py and h5py, which match its MPI and parallel HDF5
 libraries:
 
 .. code-block:: bash
 
    bash swiftlet-lightcones/venv_scripts/make_cosma_env.sh /path/to/environment
+
+
+If no path is given for where to install the virtual environment then
+`make_cosma_env.sh <https://github.com/Will-McD/swiftlet-lightcones/blob/main/venv_scripts/make_cosma_env.sh>`_ will
+attempt to create the environments directory as ``/cosma/apps/dp004/${USER}/swiftlet_env``.  This will fail if you do
+not have a ``dp004`` account and you will need to either provide a path as above or manually change it within the bash
+script.
 
 
 .. _mpi-support:
@@ -81,8 +88,8 @@ MPI support is the ``mpi`` extra, mpi4py and virgodc, which ``make_venv.sh`` and
 
    pip install -e ".[mpi]"
 
-MPI support requires mpi4py and an MPI-enabled build of h5py. The mpi4py package installed from PyPI needs an MPI 
-library at run time. If your system doesn't have this, then one can be installed into the environment with 
+MPI support requires mpi4py and an MPI-enabled build of h5py. The mpi4py package installed from PyPI needs an MPI
+library at run time. If your system doesn't have this, then one can be installed into the environment with
 ``pip install mpich`` (or ``pip install openmpi``), as ``make_venv.sh`` does. Writing files in
 parallel (e.g. the halo masks) also needs an MPI-enabled build of h5py. ``swiftlet-configure`` does not need MPI.
 
@@ -91,7 +98,7 @@ SWIFTLET imports mpi4py only when it is used: when a communicator is given, or w
 :meth:`place_halos_in_shell <swiftlet.snapshot_lightcone.SnapshotLightcone.place_halos_in_shell>`, which then uses
 ``MPI.COMM_WORLD`` if no communicator is given.
 
-On COSMA, the environment built by ``make_cosma_env.sh`` is already configured to use COSMA's mpi4py and h5py 
+On COSMA, the environment built by ``make_cosma_env.sh`` is already configured to use COSMA's mpi4py and h5py
 (see :ref:`use-with-cosma`).
 
 .. seealso::
@@ -105,8 +112,8 @@ On COSMA, the environment built by ``make_cosma_env.sh`` is already configured t
 Number of threads
 -----------------
 
-The threaded parts of SWIFTLET, numba's parallel functions and healpy's ``map2alm``, ``rotate_alm`` and ``alm2map``, use 
-at most :envvar:`SWIFTLET_MAX_THREADS` threads (see :doc:`user_guide/environment_variables`). 
+The threaded parts of SWIFTLET, numba's parallel functions and healpy's ``map2alm``, ``rotate_alm`` and ``alm2map``, use
+at most :envvar:`SWIFTLET_MAX_THREADS` threads (see :doc:`user_guide/environment_variables`).
 ``swiftlet-configure`` adds :envvar:`SWIFTLET_MAX_THREADS` to the environment's activate script, to change it:
 
 .. code-block:: bash
@@ -121,8 +128,8 @@ To set the limit when building a new environment, for example to 16 instead of 3
 
    SWIFTLET_MAX_THREADS=16 bash swiftlet-lightcones/venv_scripts/make_venv.sh /path/to/environment
 
-To have no fixed maximum number of threads, meaning each job (or MPI rank) uses all the cores it has access to, use 
-``all`` instead of an integer, e.g. ``swiftlet-configure --max_threads all``. This suits jobs where the scheduler sets 
+To have no fixed maximum number of threads, meaning each job (or MPI rank) uses all the cores it has access to, use
+``all`` instead of an integer, e.g. ``swiftlet-configure --max_threads all``. This suits jobs where the scheduler sets
 the number of cores, e.g. ``--cpus-per-task`` in Slurm.
 
 .. _additional-data:
@@ -136,12 +143,12 @@ Lightcone shell redshift files
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 The redshift bounds of `each shell in FLAMINGO's lightcones <https://dataweb.cosma.dur.ac.uk:8443/flamingo/lightcones/index.html>`_
-are stored in two .txt files, that can be installed with SWIFTLET. They are needed to map between FLAMINGO's HEALPix maps, 
-which are built in concentric redshift shells, and the corresponding halo lightcones, which are built per snapshot, and 
+are stored in two .txt files, that can be installed with SWIFTLET. They are needed to map between FLAMINGO's HEALPix maps,
+which are built in concentric redshift shells, and the corresponding halo lightcones, which are built per snapshot, and
 to find which HEALPix maps lie within a given redshift range.
 
 
-See :ref:`install-flamingo-redshifts` for further information on installing the redshift shells. 
+See :ref:`install-flamingo-redshifts` for further information on installing the redshift shells.
 
 .. note::
 
@@ -152,7 +159,7 @@ See :ref:`install-flamingo-redshifts` for further information on installing the 
 HEALPix weights
 ^^^^^^^^^^^^^^^
 
-To improve the precision and speed up the rotation of HEALPix maps, download the HEALPix pixel weights and add their 
+To improve the precision and speed up the rotation of HEALPix maps, download the HEALPix pixel weights and add their
 paths to your environment:
 
 .. code-block:: bash
@@ -161,4 +168,4 @@ paths to your environment:
    bash venv_scripts/healpix_pixel_weights.sh
 
 
-See :ref:`healpix-weights` for further information. 
+See :ref:`healpix-weights` for further information.

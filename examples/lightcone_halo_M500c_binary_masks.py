@@ -6,7 +6,7 @@ within R500c of a haloes centre of mass are masked out.
 
 import argparse
 import numpy as np
-from swiftlet.mask_haloes import write_binary_masks
+from swiftlet.mask_halos import write_binary_masks
 
 # rotation angles (in radians) for the (1000 Mpc)^3 flamingo simulations,
 # as given by https://dataweb.cosma.dur.ac.uk:8443/flamingo/lightcones/integrated_lightcones.html

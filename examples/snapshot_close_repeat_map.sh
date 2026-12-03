@@ -29,7 +29,7 @@ export SWIFTLET_MAX_THREADS=${SLURM_CPUS_PER_TASK}
 box_res="L1000N1800"
 sim_name="HYDRO_FIDUCIAL"
 
-# redshift range to check 
+# redshift range to check
 zmin=0.001
 zmax=0.5
 
@@ -63,5 +63,5 @@ for table_name in "${tables[@]}"; do
         --planned_beam_vector "${planned_beam_vector[@]}" \
         --planned_ang_radius_deg=${planned_ang_radius_deg} \
         --planned_ang_side_length_deg=${planned_ang_side_length_deg}
-    
+
 done

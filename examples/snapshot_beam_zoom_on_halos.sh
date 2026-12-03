@@ -7,7 +7,7 @@ module load python/3.12.4
 
 
 # virtual environment made with venv_scripts/make_cosma_env.sh
-source "/cosma/apps/dp004/${USER}/swiftlet_env/bin/activate" # CHANGE AS NEEDED 
+source "/cosma/apps/dp004/${USER}/swiftlet_env/bin/activate" # CHANGE AS NEEDED
 
 
 # zoom on halos of FLAMINGO L1_m9 and of COLIBRE L400_m7, reading their snapshots and SOAP catalogues from /cosma8.

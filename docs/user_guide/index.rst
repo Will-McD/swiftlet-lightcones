@@ -3,7 +3,7 @@ User guide
 
 .. toctree::
    :maxdepth: 1
-   
+
    methods_overview
    building_lightcones
    halo_lightcones

@@ -434,7 +434,7 @@ def read_suite_file(path):
     :param  path:   path of the suite file, e.g. "my_new_suite.yaml"
     :type   path:   str or os.PathLike
     """
-    path = os.fspath(path)  # convert path to str
+    path = os.path.expanduser(os.fspath(path))  # convert path to str, with ~ the home directory
 
     # read .yaml sim suite file
     with open(path, "r") as infile:
@@ -479,6 +479,7 @@ def write_suite_file(suite, path):
     :param  path:   path of the file to write, e.g. "suites/flamingo.yaml"
     :type   path:   str or os.PathLike
     """
+    path = os.path.expanduser(os.fspath(path))
 
     def quoted(value):
         # a single quoted YAML string: only ' is escaped (as ''), so regular expressions and {fields} are as written

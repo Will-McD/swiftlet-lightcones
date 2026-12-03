@@ -1,0 +1,95 @@
+# Checks run on the files of every commit, before it is made.
+#
+# Set up once per clone:
+#     pip install pre-commit
+#     pre-commit install
+#
+# Every commit runs the commit checks on the files changed, and every push builds the docs, as
+# the Docs workflow does.
+#
+# Run them on every file with:
+#     pre-commit run --all-files                          # the commit checks
+#     pre-commit run --all-files --hook-stage pre-push    # the docs build
+#     SKIP=docs-build git push                            # push without the docs build
+
+
+# `pre-commit install` sets up both the commit checks and the docs build at push
+default_install_hook_types: [pre-commit, pre-push]
+
+# the hooks run at commit unless they say otherwise
+default_stages: [pre-commit, manual]
+
+repos:
+  # formatting and linting
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6
+    hooks:
+      - id: ruff-check
+        args: [--fix]  # only fixes that keep what the code does (no --unsafe-fixes)
+      - id: ruff-format
+
+  # file hygiene. The data files (installed tables and suites, the tests' output lists) are kept as they are written
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-case-conflict
+      - id: check-docstring-first
+      - id: check-merge-conflict
+      - id: check-toml
+      - id: check-yaml
+      # trailing-whitespace first, as it can leave blank lines at the end of a file for end-of-file-fixer to remove
+      - id: trailing-whitespace
+        exclude: ^(swiftlet|tests)/data/
+        stages: [pre-commit, manual]  # these two say pre-push too, which would run them again at every push
+      - id: end-of-file-fixer
+        exclude: ^(swiftlet|tests)/data/
+        stages: [pre-commit, manual]
+      - id: mixed-line-ending
+        args: [--fix=lf]
+        exclude: ^(swiftlet|tests)/data/
+
+  # spelling
+  - repo: https://github.com/codespell-project/codespell
+    rev: v2.4.3
+    hooks:
+      - id: codespell
+        additional_dependencies: ["tomli==2.5.0"]  # reads [tool.codespell] of pyproject.toml on Python 3.10
+
+  # docstrings: valid reStructuredText, with :param: entries matching the signatures
+  - repo: https://github.com/PyCQA/flake8
+    rev: 7.5.0
+    hooks:
+      - id: flake8
+        files: ^swiftlet/
+        additional_dependencies: ["flake8-rst-docstrings==0.4.0", "pydoclint==0.12.0"]
+
+  # docstring coverage: the share of functions and classes of the package with a docstring, as the Style workflow
+  # checks it (interrogate swiftlet, fail-under in [tool.interrogate]): on the whole package, not only the files changed
+  - repo: https://github.com/econchick/interrogate
+    rev: 1.7.0
+    hooks:
+      - id: interrogate
+        args: [swiftlet]
+        pass_filenames: false
+        files: ^swiftlet/.*\.py$
+
+  # SWIFTLET's own checks
+  - repo: local
+    hooks:
+      - id: docstring-summaries
+        name: docstring summaries
+        entry: python tools/check_docstring_summaries.py
+        language: python
+        pass_filenames: false
+        files: ^swiftlet/.*\.py$
+
+      # the docs build of the Docs workflow (sphinx-build -E -W -n: every warning, and every link that doesn't
+      # resolve, is an error), when pushing. It needs SWIFTLET and docs/requirements.txt installed in the environment
+      # (pip install -e . -r docs/requirements.txt). The API pages are made again, so none are left from removed names
+      - id: docs-build
+        name: docs build (sphinx-build -E -W -n)
+        entry: bash -c 'rm -rf docs/_build docs/api/generated && sphinx-build -E -W -n --keep-going -q -b html docs docs/_build/html'
+        language: system
+        pass_filenames: false
+        files: ^(docs/|swiftlet/|README\.md$)
+        stages: [pre-push, manual]
