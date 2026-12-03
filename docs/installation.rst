@@ -64,6 +64,13 @@ libraries:
    bash swiftlet-lightcones/venv_scripts/make_cosma_env.sh /path/to/environment
 
 
+If no path is given for where to install the virtual environment then
+`make_cosma_env.sh <https://github.com/Will-McD/swiftlet-lightcones/blob/main/venv_scripts/make_cosma_env.sh>`_ will
+attempt to create the environments directory as ``/cosma/apps/dp004/${USER}/swiftlet_env``.  This will fail if you do
+not have a ``dp004`` account and you will need to either provide a path as above or manually change it within the bash
+script.
+
+
 .. _mpi-support:
 
 MPI support
