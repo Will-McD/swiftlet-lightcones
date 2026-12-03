@@ -280,7 +280,7 @@ def read_shell_halo_properties(
 
     1. read a shell's halo lightcone files in a single collective read
     2. Cross-reference each snapshot's SOAP file, within the same snapshot,
-            for radius_prop and mass_prop via ``InputHalos/SOAPIndex``
+       for radius_prop and mass_prop via ``InputHalos/SOAPIndex``
     3. Convert the radius and mass properties from SOAP units to comoving Mpc and the given mass units
 
     Returns a dict of local per-halo arrays.
@@ -784,7 +784,7 @@ def write_binary_masks(
                 MASKS[method_name] = MASK
 
             for shell_nr in range(nshell):
-                message(f"\tloading haloes in shell {shell_nr}...")
+                message(f"\tloading haloes in shell {shell_nr}...", comm)
                 zmin = redshifts[shell_nr, 0]
                 zmax = redshifts[shell_nr, 1]
 
