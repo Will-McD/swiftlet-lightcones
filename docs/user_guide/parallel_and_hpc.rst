@@ -121,6 +121,8 @@ wait for a free slot before each request. Ranks only wait to make a request, pla
 the lightcone was read is not held up. After the call, ``last_shell.max_requests_in_flight`` is the most requests that
 were in flight at once.
 
+.. skip: next if(not HAVE_MPI, reason="needs mpi4py and virgodc")
+
 .. code-block:: python
 
     from mpi4py import MPI
