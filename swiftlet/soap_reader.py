@@ -266,6 +266,19 @@ def _read_rows(dataset, rows, batch_size):
     if len(rows) == 0:
         return np.zeros((0,) + dataset.shape[1:], dtype=dataset.dtype)
 
+    if rows[0] < 0 or rows[-1] >= dataset.shape[0]:
+        raise IndexError(f"rows {rows[0]} to {rows[-1]} are not all in the dataset's {dataset.shape[0]} rows")
+
+    if not hasattr(dataset, "request_slices"):  # stored on disk, only remote data requests have attr['request_slices']
+        parts = []
+        # where the rows of each block of batch_size rows of the dataset start and end in rows
+        edges = np.searchsorted(rows, np.arange(0, dataset.shape[0] + batch_size, batch_size))
+        for lo, hi in zip(edges[:-1], edges[1:]):
+            if lo < hi:
+                first, last = int(rows[lo]), int(rows[hi - 1])
+                parts.append(dataset[first : last + 1][rows[lo:hi] - first])
+        return np.concatenate(parts)
+
     parts = []
     for first in range(0, len(rows), batch_size):
         batch = rows[first : first + batch_size]
@@ -278,7 +291,7 @@ def _read_rows(dataset, rows, batch_size):
 
 def read_soap_selected_rows(filename, property_names, rows, batch_size=100000, remote=None):
     """
-    Read only the given rows of properties of a SOAP catalogue, in batches of `batch_size` rows.
+    Read the properties of haloes in the given rows of the SOAP catalogue, in batches of `batch_size` rows at a time.
 
     Returns {name: unyt.unyt_array of the rows}, in the order of rows.
 
@@ -295,6 +308,11 @@ def read_soap_selected_rows(filename, property_names, rows, batch_size=100000, r
     """
     rows = np.asarray(rows, dtype=np.int64)
 
+    # sanity check batch sizes
+    batch_size = int(batch_size)
+    if batch_size < 1:
+        raise ValueError(f"batch_size must be at least 1, not {batch_size}")
+
     if np.any(np.diff(rows) <= 0):
         raise ValueError("rows must be sorted and unique")
 
@@ -308,7 +326,7 @@ def read_soap_selected_rows(filename, property_names, rows, batch_size=100000, r
 
 def select_soap_rows(filename, select_name, select, property_names, chunk_size=2**22, units=None, remote=None):
     """
-    Read the rows of a SOAP catalogue selected by one of its properties.
+    Read the rows of a SOAP catalogue selected by one or more of its properties.
 
     Read the data from select_name in chunks, identify the rows to keep via a given `select` criteria and then read the
     other properties only for the rows kept. The whole catalogue is never read or held in memory.
@@ -317,10 +335,14 @@ def select_soap_rows(filename, select_name, select, property_names, chunk_size=2
 
     :param  filename:       path of the SOAP catalogue
     :type   filename:       str
-    :param  select_name:    property to select the rows with, e.g. "SO/200_crit/TotalMass"
-    :type   select_name:    str
-    :param  select:         callable function for indexing select_name (unyt.unyt_array, comoving, see comoving)
-                            that returns True for the rows to keep, e.g. lambda m: m.to_value("Msun") > 1e14
+    :param  select_name:    property to select the rows with (e.g. "SO/200_crit/TotalMass") or a list of properties,
+                            (e.g. ["InputHalos/IsCentral", "SO/200_crit/TotalMass","SO/500_crit/SORadius"]),
+    :type   select_name:    str or list of str
+    :param  select:         callable function returning True for the rows to keep. Given one name, it is called with
+                            that property's values, e.g. lambda m: m.to_value("Msun") > 1e14.
+                            Given a list, it is called with {name: values},
+                            e.g. lambda p: (p["SO/200_crit/TotalMass"].to_value("Msun") > 1e14)
+                            & (p["InputHalos/IsCentral"].value == 1)
     :type   select:         callable
     :param  property_names: names of the other datasets to read for the kept rows
     :type   property_names: list of str
@@ -332,15 +354,26 @@ def select_soap_rows(filename, select_name, select, property_names, chunk_size=2
     :param  remote:         the remote directory the catalogue is in. If None, on disk
     :type   remote:         hdfstream.RemoteDirectory
     """
+    single = isinstance(select_name, str)
+    select_names = [select_name] if single else list(dict.fromkeys(select_name))
+    if not select_names:
+        raise ValueError("select_soap_rows needs at least one property to select the rows with")
     # build list of row starting points to slice catalogue with.
-    rows = [
-        start + np.flatnonzero(select(drop_a_from_comoving_property(chunk[select_name])))
-        for start, chunk in read_soap_in_chunks(filename, [select_name], chunk_size, remote=remote)
-    ]
+    rows = []
+    for start, chunk in read_soap_in_chunks(filename, select_names, chunk_size, remote=remote):
+        values = {name: drop_a_from_comoving_property(chunk[name]) for name in select_names}
+        keep = np.asarray(select(values[select_name] if single else values), dtype=bool)
+        if keep.shape != (len(values[select_names[0]]),):
+            raise ValueError(
+                f"select must return one True or False per row of the chunk ({len(values[select_names[0]])}), "
+                f"not an array"
+            )
+        rows.append(start + np.flatnonzero(keep))
 
     rows = np.concatenate(rows) if rows else np.zeros(0, dtype=np.int64)
-    found = read_soap_selected_rows(filename, list(dict.fromkeys([select_name, *property_names])), rows, remote=remote)
-
+    found = read_soap_selected_rows(
+        filename, list(dict.fromkeys([*select_names, *property_names])), rows, remote=remote
+    )
     if units is not None:
         found = {name: drop_a_from_comoving_property(values).to_value(units[name]) for name, values in found.items()}
 
