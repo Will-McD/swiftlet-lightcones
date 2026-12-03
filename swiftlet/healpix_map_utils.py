@@ -497,6 +497,7 @@ def sum_maps(
     map_names,
     required_groups=("InternalCodeUnits", "Units", "Shell", "__xrayInfo"),
     skip_missing_file=False,
+    chunk_size=16_000_000,
 ):
     """
     Write a new .hdf5 file with the datasets being the sum total of the input files datasets.
@@ -513,6 +514,10 @@ def sum_maps(
     :type   required_groups:    tuple
     :param  skip_missing_file:  If True, skip missing files instead of raising an exception.
     :type   skip_missing_file:  bool
+    :param  chunk_size:         the number of pixels read and updated at once. The whole map is update at once if there
+                                are less pixels than the size of the chunk. The chunk size is automatically rounded to
+                                the number of pixels of the nearest whole number of HDF5 chunks.
+    :type   chunk_size:         bool
     """
 
     def _normalise_attr(value):
@@ -598,25 +603,28 @@ def sum_maps(
 
                         # check maps being summed have matching attributes for nside and units
                         for k, v in input_dataset.attrs.items():
-                            if k != "Started":
-                                assert k in output_dataset.attrs  # check that it does exist
-                                print("test attr: ", k, v, flush=True)
-                                if k in ["NumberOfParticles", "zmax", "zmin"]:
-                                    continue
-
-                                assert _attrs_equal(v, output_dataset.attrs[k])
+                            if k in ["Started", "NumberOfParticles", "zmax", "zmin"]:
+                                continue
+                            assert k in output_dataset.attrs  # check that it does exist
+                            assert _attrs_equal(v, output_dataset.attrs[k])  # check static attrs match
 
                         # start updating the output
                         npix = input_dataset.shape[0]
 
                         # if high nside map then update by chunks
-                        if nside <= 4096:
-                            chunck_size = int(npix)
+                        if nside < 4096:
+                            chunk_size = int(npix)
                         else:
-                            chunck_size = 65536
+                            if input_dataset.chunks is not None:
+                                chunk_size_old = chunk_size
+                                chunk_dset = input_dataset.chunks[0]
+                                # rounded to a whole number of hdf5 dset chunks
+                                chunk_size = -(-chunk_size // chunk_dset) * chunk_dset
+                                if chunk_size_old != chunk_size:
+                                    print(f"updating chunk size: {chunk_size_old:d} -> {chunk_size:d}")
 
-                        for start in range(0, npix, chunck_size):
-                            end = int(min(start + chunck_size, npix))
+                        for start in range(0, npix, chunk_size):
+                            end = int(min(start + chunk_size, npix))
 
                             in_chunk = input_dataset[start:end]
                             out_chunk = output_dataset[start:end]
