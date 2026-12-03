@@ -208,8 +208,70 @@ def rotate_cluster_coords(cluster_coords, map_rotator_object):
     return rotated_coords
 
 
+def read_soap_radius_and_mass(soap_fn, radius_prop, mass_prop, mass_unit_str, comm):
+    """
+    Read the radius and mass of the haloes of a SOAP catalogue, shared between the ranks of comm.
+
+    Returns {radius_prop: radius [comoving Mpc], mass_prop: mass [mass_unit_str]}, of this rank's part of the catalogue.
+
+    :param  soap_fn:        path of the SOAP catalogue
+    :type   soap_fn:        str
+    :param  radius_prop:    path to the radius property in the SOAP catalogue, e.g. 'SO/500_crit/SORadius'
+    :type   radius_prop:    str
+    :param  mass_prop:      path to the mass property in the SOAP catalogue, e.g. 'SO/500_crit/TotalMass'
+    :type   mass_prop:      str
+    :param  mass_unit_str:  units to convert the mass property to, e.g. 'Msun'
+    :type   mass_unit_str:  str
+    :param  comm:           MPI communicator
+    :type   comm:           mpi4py.MPI.Comm
+    """
+    phdf5, _ = import_virgo_mpi()
+    message(f"\treading soap file(s):\t{soap_fn}", comm)
+
+    # collective multifile read of soap catalogues
+    mf_soap = phdf5.MultiFile([soap_fn], comm=comm)
+
+    # load soap dataset
+    soap_data = mf_soap.read((radius_prop, mass_prop), read_attributes=True)
+
+    # gathering of soap files
+    if comm.Get_rank() == 0:
+        with h5py.File(soap_fn, "r") as f:
+            a = float(attr_scalar(f["SWIFT"]["Header"].attrs["Scale-factor"]))
+    else:
+        a = None
+
+    a = comm.bcast(a)
+
+    # store attrs
+    radius_attrs = soap_data[radius_prop].attrs
+    mass_attrs = soap_data[mass_prop].attrs
+
+    # convert units for mass and radius
+    soap_data[radius_prop] = phdf5.AttributeArray(
+        unyt.unyt_array(soap_data[radius_prop], units_from_attributes(soap_data[radius_prop])).to_value("Mpc"),
+        attrs=radius_attrs,
+    )
+
+    soap_data[mass_prop] = phdf5.AttributeArray(
+        unyt.unyt_array(soap_data[mass_prop], units_from_attributes(soap_data[mass_prop])).to_value(mass_unit_str),
+        attrs=mass_attrs,
+    )
+
+    # ensure radius is comoving
+    radius_a_exponent = float(attr_scalar(radius_attrs["a-scale exponent"]))
+    radius_physical = bool(attr_scalar(radius_attrs.get("Value stored as physical", 0)))
+
+    if radius_physical:
+        soap_data[radius_prop] = soap_data[radius_prop] / a
+    else:
+        soap_data[radius_prop] = soap_data[radius_prop] * a ** (radius_a_exponent - 1.0)
+
+    return soap_data
+
+
 def read_shell_halo_properties(
-    halo_filenames, soap_filenames, snapshot_numbers, radius_prop, mass_prop, mass_unit_str, comm
+    halo_filenames, soap_filenames, snapshot_numbers, radius_prop, mass_prop, mass_unit_str, comm, soap_cache=None
 ):
     """
     MPI-parallel replacement for looping over each snapshot contributing to a shell.
@@ -237,9 +299,15 @@ def read_shell_halo_properties(
     :type   mass_unit_str:      str
     :param  comm:               MPI communicator
     :type   comm:               mpi4py.MPI.Comm
+    :param  soap_cache:         {snapshot number: this rank's part of the converted SOAP radius and mass}, filled with
+                                the snapshots read. If None, nothing is kept
+    :type   soap_cache:         dict
     """
     comm_rank = comm.Get_rank()
     phdf5, psort = import_virgo_mpi()
+
+    if soap_cache is None:
+        soap_cache = {}
 
     # halo lightcone properties to read
     halo_lightcone_datasets = (
@@ -251,6 +319,7 @@ def read_shell_halo_properties(
     )
     # collective multifile read of halo lightcones
     mf = phdf5.MultiFile(halo_filenames, comm=comm)
+
     # load halo lightcone dataset
     halo_data = mf.read(halo_lightcone_datasets, group="/", read_attributes=True)
 
@@ -274,44 +343,11 @@ def read_shell_halo_properties(
     for snapnum, soap_fn in zip(snapshot_numbers, soap_filenames):
         i1, i2 = snap_slice.get(int(snapnum), (0, 0))
 
-        message(f"\treading soap file(s):\t{snapnum}")
-
-        # collective multifile read of soap catalogues
-        mf_soap = phdf5.MultiFile([soap_fn], comm=comm)
-        # load soap dataset
-        soap_data = mf_soap.read((radius_prop, mass_prop), read_attributes=True)
-
-        # cheeky gathering of soap files
-        if comm_rank == 0:
-            with h5py.File(soap_fn, "r") as f:
-                a = float(attr_scalar(f["SWIFT"]["Header"].attrs["Scale-factor"]))
+        if int(snapnum) in soap_cache:
+            soap_data = soap_cache[int(snapnum)]  # read for the previous shell if stored in cache
         else:
-            a = None
-        a = comm.bcast(a)
-
-        # store attrs
-        radius_attrs = soap_data[radius_prop].attrs
-        mass_attrs = soap_data[mass_prop].attrs
-
-        # convert units for mass and radius
-        soap_data[radius_prop] = phdf5.AttributeArray(
-            unyt.unyt_array(soap_data[radius_prop], units_from_attributes(soap_data[radius_prop])).to_value("Mpc"),
-            attrs=radius_attrs,
-        )
-
-        soap_data[mass_prop] = phdf5.AttributeArray(
-            unyt.unyt_array(soap_data[mass_prop], units_from_attributes(soap_data[mass_prop])).to_value(mass_unit_str),
-            attrs=mass_attrs,
-        )
-
-        # Ensure radius is comoving
-        radius_a_exponent = float(attr_scalar(radius_attrs["a-scale exponent"]))
-        radius_physical = bool(attr_scalar(radius_attrs.get("Value stored as physical", 0)))
-
-        if radius_physical:
-            soap_data[radius_prop] = soap_data[radius_prop] / a
-        else:
-            soap_data[radius_prop] = soap_data[radius_prop] * a ** (radius_a_exponent - 1.0)
+            soap_data = read_soap_radius_and_mass(soap_fn, radius_prop, mass_prop, mass_unit_str, comm)
+            soap_cache[int(snapnum)] = soap_data
 
         if halo_data[radius_prop] is None:
             halo_data[radius_prop] = phdf5.AttributeArray(
@@ -368,13 +404,14 @@ def distribute_pixels(comm, nside):
     return nr_total_pixels, nr_local_pixels, local_offset, theta_boundary
 
 
-def mask_cluster_apertures_local(nside, cluster_coords, radius_mpc, local_offset, nr_local_pixels):
+def local_aperture_pixels(nside, cluster_coords, radius_mpc, local_offset, nr_local_pixels):
     """
-    Stamp each halo's aperture onto only a given rank's slice of the sky.
+    Find the pixels of each halo's aperture on a given rank's slice of the sky.
 
     global pixel indices [local_offset, local_offset + nr_local_pixels)
 
-    Returns the local mask, 0 inside a halo aperture and 1 otherwise. If zero haloes on rank, returns an all 1's mask.
+    Returns a list of the local pixel indices (from 0) in each halo's aperture, empty for a halo at the observer or
+    whose aperture misses the slice. They are found once per halo and aperture, and used for every mass bin.
 
     :param  nside:              nside of the map
     :type   nside:              int
@@ -388,7 +425,7 @@ def mask_cluster_apertures_local(nside, cluster_coords, radius_mpc, local_offset
     :type   nr_local_pixels:    int
     """
     cluster_coords = np.atleast_2d(np.asarray(cluster_coords, dtype=float))
-    n_clusters = cluster_coords.shape[0]
+    n_clusters = cluster_coords.shape[0] if cluster_coords.size else 0
 
     radius_mpc = np.atleast_1d(np.asarray(radius_mpc, dtype=float))
     if radius_mpc.size == 1 and n_clusters > 1:
@@ -396,18 +433,51 @@ def mask_cluster_apertures_local(nside, cluster_coords, radius_mpc, local_offset
     elif radius_mpc.size not in (0, n_clusters):
         raise ValueError(f"radius_mpc must be a scalar or have length {n_clusters}, got length {radius_mpc.size}")
 
-    local_mask = np.ones(nr_local_pixels, dtype=np.int32)
+    distances = np.linalg.norm(cluster_coords, axis=1) if n_clusters else np.zeros(0)
+    pixels = []
+
     for i in range(n_clusters):
-        pos = cluster_coords[i]
-        r = np.linalg.norm(pos)
+        r = distances[i]
         if r == 0:
+            pixels.append(np.zeros(0, dtype=np.int64))
             continue
-        sky_vec = pos / r
         half_angle = np.arctan(radius_mpc[i] / r)
-        disc_pixels = hp.query_disc(nside, sky_vec, half_angle)
+        disc_pixels = hp.query_disc(nside, cluster_coords[i] / r, half_angle)
+
         local_idx = disc_pixels - local_offset
-        local = (local_idx >= 0) & (local_idx < nr_local_pixels)
-        local_mask[local_idx[local]] = 0
+        pixels.append(local_idx[(local_idx >= 0) & (local_idx < nr_local_pixels)])
+
+    return pixels
+
+
+def mask_cluster_apertures_local(nside, cluster_coords, radius_mpc, local_offset, nr_local_pixels):
+    """
+    Stamp each halo's aperture onto only a given rank's slice of the sky.
+
+    global pixel indices [local_offset, local_offset + nr_local_pixels)
+
+    Returns the local mask, 0 inside a halo aperture and 1 otherwise, as numpy.uint8 values. If zero haloes on rank,
+    returns an all 1's mask.
+
+    :param  nside:              nside of the map
+    :type   nside:              int
+    :param  cluster_coords:     Cartesian comoving positions [Mpc] relative to the observer, shape (N, 3)
+    :type   cluster_coords:     numpy.ndarray
+    :param  radius_mpc:         comoving aperture radius [Mpc] for each halo, or a single radius for all haloes
+    :type   radius_mpc:         float or numpy.ndarray
+    :param  local_offset:       global index of the first pixel on this rank
+    :type   local_offset:       int
+    :param  nr_local_pixels:    number of pixels on this rank
+    :type   nr_local_pixels:    int
+    """
+    pixels = local_aperture_pixels(nside, cluster_coords, radius_mpc, local_offset, nr_local_pixels)
+    local_mask = np.ones(nr_local_pixels, dtype=np.uint8)
+    keep = np.ones(len(pixels), dtype=bool)
+    chosen = [pixels[i] for i in np.flatnonzero(keep)]
+
+    if chosen:
+        local_mask[np.concatenate(chosen)] = 0
+
     return local_mask
 
 
@@ -581,7 +651,7 @@ def write_binary_masks(
     if hdf5_dset_kwargs is _UNSET:
         hdf5_dset_kwargs = {
             "compression": "gzip",
-            "compression_opts": 9,
+            "compression_opts": 6,
             "shuffle": True,
         }
     elif hdf5_dset_kwargs is None:
@@ -631,6 +701,12 @@ def write_binary_masks(
 
     radius_scalings = radius_values(np.ones(1), scale_radius).flatten()
     n_radius = len(radius_scalings)
+
+    max_radius_scaling = float(np.max(radius_scalings))
+
+    # this rank's part of the radius and mass of the SOAP catalogue of each snapshot read for the last shell, kept
+    # for the next shell, which shares some of its snapshots
+    soap_cache = {}
 
     # Pixel decomposition
     nr_total_pixels, nr_local_pixels, local_offset, theta_boundary = distribute_pixels(comm, nside)
@@ -701,7 +777,7 @@ def write_binary_masks(
                         MASK[mask_str] = mask_data.create_dataset(
                             mask_str,
                             shape=(nshell, nr_total_pixels),
-                            dtype=np.int32,
+                            dtype=np.uint8,  # 0 or 1: one byte per pixel
                             chunks=(1, chunk_pixels),
                             **hdf5_dset_kwargs,
                         )
@@ -731,6 +807,10 @@ def write_binary_masks(
                 ]
                 soap_filenames = [simulation.soap_file(ii) for ii in snapshot_numbers]
 
+                # keep only the SOAP catalogues of the last shell used
+                for snap_nr in [snap_nr for snap_nr in soap_cache if snap_nr not in set(map(int, snapshot_numbers))]:
+                    del soap_cache[snap_nr]
+
                 # shared reading of all catalogues for this shell
                 halo_data = read_shell_halo_properties(
                     halo_filenames,
@@ -740,6 +820,7 @@ def write_binary_masks(
                     mass_property,
                     mass_unit_str,
                     comm,
+                    soap_cache=soap_cache,
                 )
 
                 # get local redshifts and central masks
@@ -761,7 +842,7 @@ def write_binary_masks(
                 if shell_kept == 0:
                     # No kept halos anywhere in this shell so skip the
                     # rotation, routing and mass-bin work
-                    ones = np.ones(nr_local_pixels, dtype=np.int32)
+                    ones = np.ones(nr_local_pixels, dtype=np.uint8)
 
                     for method_name, log_mass_bins, _prefix in method_specs:
                         n_mass = np.shape(log_mass_bins)[0]
@@ -791,27 +872,43 @@ def write_binary_masks(
                 if map_rotator_object is not None and local_centre.shape[0] > 0:
                     local_centre = rotate_cluster_coords(local_centre, map_rotator_object)
 
+                # send each halo, once, to the ranks its largest aperture reaches. Every smaller aperture is within this
+                # so the same haloes are used for every radius
+                recv_coords, _, (recv_radius_1d, recv_mass) = route_halos_to_pixel_owners(
+                    theta_boundary,
+                    local_centre,
+                    local_radius_1d * max_radius_scaling,
+                    [local_radius_1d, local_mass],
+                    comm,
+                )
+
+                # get the haloes of each mass bin of each bin method
+                # transform bin edges from log10 to real
+                in_mass_bin = {
+                    method_name: [
+                        (recv_mass > 10 ** log_mass_bins[mj][0]) & (recv_mass <= 10 ** log_mass_bins[mj][1])
+                        for mj in range(np.shape(log_mass_bins)[0])
+                    ]
+                    for method_name, log_mass_bins, _prefix in method_specs
+                }
+
                 # iterate through radii to draw apertures
                 for ri in range(n_radius):
-                    radius_this_ri = local_radius_1d * radius_scalings[ri]
-                    recv_coords, recv_radius, (recv_mass,) = route_halos_to_pixel_owners(
-                        theta_boundary, local_centre, radius_this_ri, [local_mass], comm
+                    # the pixels of each halo's aperture on this rank, found once for every mass bin and bin method
+                    pixels = local_aperture_pixels(
+                        nside, recv_coords, recv_radius_1d * radius_scalings[ri], local_offset, nr_local_pixels
                     )
-
                     # iterate through mass bins per bin method
-                    for method_name, log_mass_bins, _prefix in method_specs:
-                        n_mass = np.shape(log_mass_bins)[0]
+                    for method_name, _log_mass_bins, _prefix in method_specs:
                         MASK = MASKS[method_name]
-                        for mj in range(n_mass):
+                        for mj, m_mass in enumerate(in_mass_bin[method_name]):
                             mask_str = f"R{ri:d}_M{mj:d}"  # output mask name
-                            m_mass = (recv_mass > 10 ** log_mass_bins[mj][0]) & (
-                                recv_mass <= 10 ** log_mass_bins[mj][1]
-                            )  # transform bin edges from log10 to real
 
                             # local mask for haloes in redshift range and mass bin
-                            local_mask = mask_cluster_apertures_local(
-                                nside, recv_coords[m_mass], recv_radius[m_mass], local_offset, nr_local_pixels
-                            )
+                            local_mask = np.ones(nr_local_pixels, dtype=np.uint8)
+                            chosen = [pixels[i] for i in np.flatnonzero(m_mass)]
+                            if chosen:
+                                local_mask[np.concatenate(chosen)] = 0
 
                             # Each rank writes into the same collective dataset
                             with MASK[mask_str].collective:
