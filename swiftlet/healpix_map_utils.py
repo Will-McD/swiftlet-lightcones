@@ -6,6 +6,7 @@ import sys
 import numpy as np
 import healpy as hp
 import h5py
+import time
 import unyt
 import lightcone_io.healpix_maps as hm
 from . import snapshot_units as sw_units
@@ -154,21 +155,15 @@ def get_common_maps(filenames):
     :type   filenames:  list
     """
     # check for common datasets:
-
-    all_map_names = [[] for i in range(len(filenames))]
-
-    for file_idx, file_name in enumerate(filenames):
-        infile_names = []
+    if len(filenames) == 0:
+        raise ValueError("get_common_maps needs at least one file")
+    # check for common datasets:
+    all_map_names = []
+    for file_name in filenames:
         with h5py.File(file_name, "r") as f:
-            for name in f:
-                dset = f[name]
-                if "nside" in dset.attrs:
-                    infile_names.append(name)
+            all_map_names.append({name for name in f if "nside" in f[name].attrs})
 
-        all_map_names[file_idx] = infile_names
-    common_map_names = list(set.intersection(*map(set, all_map_names)))
-
-    return common_map_names
+    return sorted(set.intersection(*all_map_names))
 
 
 def read_rotation_angles(filename):
@@ -498,6 +493,7 @@ def sum_maps(
     required_groups=("InternalCodeUnits", "Units", "Shell", "__xrayInfo"),
     skip_missing_file=False,
     chunk_size=16_000_000,
+    progress=True,
 ):
     """
     Write a new .hdf5 file with the datasets being the sum total of the input files datasets.
@@ -518,6 +514,8 @@ def sum_maps(
                                 are less pixels than the size of the chunk. The chunk size is automatically rounded to
                                 the number of pixels of the nearest whole number of HDF5 chunks.
     :type   chunk_size:         bool
+    :param  progress:           If True, report the progress through each map and file
+    :type   progress:           bool
     """
 
     def _normalise_attr(value):
@@ -537,21 +535,27 @@ def sum_maps(
         except TypeError:
             return bool(a.shape == b.shape and all(x == y for x, y in zip(a.ravel(), b.ravel())))
 
-    # collect input filenames and make sure they exist
-    infilenames = []
+    chunk_size = int(chunk_size)
+    if chunk_size < 1:
+        raise ValueError(f"chunk_size must be at least 1, not {chunk_size}")
+
+    # collect the input files, with their file numbers, and make sure they exist
+    infiles = []
     for file_nr in file_numbers:
-        if os.path.exists(infile_format.format(file_nr=file_nr)):
-            infilenames.append(infile_format.format(file_nr=file_nr))
+        filename = infile_format.format(file_nr=file_nr)
+        if os.path.exists(filename):
+            infiles.append((file_nr, filename))
+        elif skip_missing_file:
+            print(f"missing file\t: {filename}")
         else:
-            if skip_missing_file:
-                print(f"missing file\t: {infile_format.format(file_nr=file_nr)}")
-                continue
-            else:
-                raise Exception("input file not found")
+            raise FileNotFoundError(f"input file not found: {filename}")
+
+    if not infiles:
+        raise FileNotFoundError(f"none of the input files exist: {infile_format}")
 
     # gather map names
     if map_names[0] == "common":
-        common_map_names = get_common_maps(infilenames)
+        common_map_names = get_common_maps([filename for _, filename in infiles])
     else:
         common_map_names = map_names
 
@@ -559,88 +563,117 @@ def sum_maps(
     for map_name in common_map_names:
         print(f"\t {map_name}")
 
-    # create output file name
-    output_filename = outfile
-    print(f"\nwriting output:\t{output_filename}")
-    with h5py.File(output_filename, "w") as outfile:
-        running_totals = {}
-        for map_name in common_map_names:
-            running_totals[map_name] = 0
+    # set up running totals to update as maps are read in
+    running_totals = {name: 0.0 for name in common_map_names}
+    started = time.perf_counter()
 
-        for file_idx, infile_name in enumerate(infilenames):
-            print(f"[{file_idx + 1}/{len(infilenames)}] Opening input: {infile_name}")
-            infile = h5py.File(infile_name, "r")
+    # create output files and iterate through input files
+    print(f"\nwriting output:\t{outfile}")
 
-            if file_idx == 0:
-                for group in required_groups:
-                    if group in infile:
-                        infile.copy(group, outfile)
+    with h5py.File(outfile, "w") as out:
+        for file_idx, (file_nr, infile_name) in enumerate(infiles):
+            print(f"[{file_idx + 1}/{len(infiles)}] Opening input: {infile_name}")
+            file_started = time.perf_counter()
+            with h5py.File(infile_name, "r") as infile:
+                # if first file copy over static, required groups
+                if file_idx == 0:
+                    for group in required_groups:
+                        if group in infile:
+                            infile.copy(group, out)
 
-            # Loop over maps
-            for name in common_map_names:
-                print("\tReading  %s for file %d" % (name, file_numbers[file_idx]))
+                # Loop over maps
+                for name in common_map_names:
+                    print("\tReading  %s for file %d" % (name, file_nr))
+                    if skip_missing_file and name not in infile:
+                        print(f"{name} missing from file, skipping as instructed.", flush=True)
+                        continue
+                    input_dataset = infile[name]
+                    if "nside" not in input_dataset.attrs:
+                        # do not sum map if it doesn't have nside as attribute
+                        continue
 
-                # Read in the full map
-                input_dataset = infile[name]
-
-                if "nside" in input_dataset.attrs:  # do not sum map if it doesn't have nside as attribute
-                    nside = input_dataset.attrs["nside"][0]  # nside of input map from its attributes
-
-                    if file_idx == 0:
-                        # copy the dataset over if initial file
-                        infile.copy(name, outfile)
-
-                        # update totals
-                        running_totals[name] += np.sum(input_dataset)
-                        output_map_total = np.sum(outfile[name])
-
+                    if name not in out:
+                        # for the first file, copy the map and its attributes
+                        infile.copy(name, out)
+                        output_dataset = out[name]
+                        first = True
                     else:
-                        # sum maps if not initial file
-
-                        # check maps are the same shape dataset
-                        output_dataset = outfile[name]
-                        assert np.shape(input_dataset) == np.shape(output_dataset)
+                        output_dataset = out[name]
+                        first = False
+                        if input_dataset.shape != output_dataset.shape:
+                            raise ValueError(
+                                f"{name} of {infile_name} has shape {input_dataset.shape}, not {output_dataset.shape}"
+                            )
 
                         # check maps being summed have matching attributes for nside and units
                         for k, v in input_dataset.attrs.items():
                             if k in ["Started", "NumberOfParticles", "zmax", "zmin"]:
                                 continue
-                            assert k in output_dataset.attrs  # check that it does exist
-                            assert _attrs_equal(v, output_dataset.attrs[k])  # check static attrs match
 
-                        # start updating the output
-                        npix = input_dataset.shape[0]
+                            if k not in output_dataset.attrs or not _attrs_equal(v, output_dataset.attrs[k]):
+                                raise ValueError(f"{name} of {infile_name}: attribute {k} differs from the first file")
 
-                        # if high nside map then update by chunks
-                        if nside < 4096:
-                            chunk_size = int(npix)
+                    # start reading pixels from the map
+                    npix = input_dataset.shape[0]
+                    step = chunk_size
+
+                    if input_dataset.chunks is not None:
+                        chunk_rows = input_dataset.chunks[0]
+                        step = -(-step // chunk_rows) * chunk_rows
+
+                    step = min(step, npix)
+
+                    # sum chunk by chunk
+                    output_map_total = 0.0
+                    map_started = time.perf_counter()
+                    next_report = 10  # percent of the map's pixels done at the next progress report
+                    for start in range(0, npix, step):
+                        end = min(start + step, npix)
+                        in_chunk = input_dataset[start:end]
+                        if first:
+                            out_chunk = in_chunk
                         else:
-                            if input_dataset.chunks is not None:
-                                chunk_size_old = chunk_size
-                                chunk_dset = input_dataset.chunks[0]
-                                # rounded to a whole number of hdf5 dset chunks
-                                chunk_size = -(-chunk_size // chunk_dset) * chunk_dset
-                                if chunk_size_old != chunk_size:
-                                    print(f"updating chunk size: {chunk_size_old:d} -> {chunk_size:d}")
+                            out_chunk = output_dataset[start:end] + in_chunk
+                            output_dataset[start:end] = out_chunk  # write over indexed values
 
-                        for start in range(0, npix, chunk_size):
-                            end = int(min(start + chunk_size, npix))
-
-                            in_chunk = input_dataset[start:end]
-                            out_chunk = output_dataset[start:end]
-                            output_dataset[start:end] = in_chunk + out_chunk  # write over indexed values
-                            running_totals[name] += np.sum(in_chunk)
-
-                        output_map_total = np.sum(output_dataset)
-
+                        running_totals[name] += float(np.sum(in_chunk, dtype=np.float64))
+                        output_map_total += float(np.sum(out_chunk, dtype=np.float64))
+                        # progress through a map read in more than one chunk, every tenth of its pixels
+                        done = 100 * end / npix
+                        if progress and step < npix and done >= next_report:
+                            elapsed = time.perf_counter() - map_started
+                            print(
+                                f"\t\t{name}: {done:5.1f} % of {npix:,} pixels, {elapsed:.1f} s, "
+                                f"about {elapsed * (npix - end) / end:.1f} s left",
+                                flush=True,
+                            )
+                            next_report = 10 * (int(done) // 10 + 1)
+                    share = output_map_total / running_totals[name] * 100 if running_totals[name] else float("nan")
                     print(
                         (
                             f"Updated Map: {name}\n\tstored map total: {output_map_total:.3e}\n\trunning total: "
-                            f"{running_totals[name]:.3e}\n\t{output_map_total / running_totals[name] * 100:.3f} %"
+                            f"{running_totals[name]:.3e}\n\t{share:.3f} %"
                         )
                     )
 
-            print("\nFinished file %d\n" % (file_numbers[file_idx]))
-            infile.close()
+            print("\nFinished file %d\n" % file_nr)
+
+            # show the progress through the files: the time so far, and the time left if the other files take as long as
+            # the ones added so far. The first file's maps are only copied, much faster, so it doesn't count
+            if progress:
+                now = time.perf_counter()
+                if file_idx == 0:
+                    added_started = now
+                files_left = len(infiles) - (file_idx + 1)
+                left = (
+                    f"about {(now - added_started) / file_idx * files_left:.1f} s left for the other {files_left}"
+                    if file_idx > 0
+                    else f"the time left for the other {files_left} is estimated from the next file"
+                )
+                print(
+                    f"[{file_idx + 1}/{len(infiles)}] files summed in {now - started:.1f} s (this file "
+                    f"{now - file_started:.1f} s), {left}\n",
+                    flush=True,
+                )
 
     return None
