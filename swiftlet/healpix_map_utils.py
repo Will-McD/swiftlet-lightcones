@@ -407,7 +407,9 @@ def write_rotated_lightcone_chunks(
 
                     chunk_group.attrs["redshift_range"] = (zmin, zmax)
                     chunk_group.attrs["shell_numbers"] = np.arange(arg_min, arg_max) + shell_numbers[0]
+
                     metadata.attrs["nside_rotate"] = [rotate_nside]
+
                     chunk_group.attrs["nside"] = [output_nside]
                     chunk_group.attrs["chunk_nr"] = [chunk_nr]
                     chunk_group.attrs["lightcone"] = [basename]
@@ -494,6 +496,8 @@ def sum_maps(
     outfile,
     map_names,
     required_groups=("InternalCodeUnits", "Units", "Shell", "__xrayInfo"),
+    skip_missing_file=False,
+    chunk_size=16_000_000,
 ):
     """
     Write a new .hdf5 file with the datasets being the sum total of the input files datasets.
@@ -508,14 +512,42 @@ def sum_maps(
     :type   map_names:          list
     :param  required_groups:    required groups with essential attributes for lightcone_io maps
     :type   required_groups:    tuple
+    :param  skip_missing_file:  If True, skip missing files instead of raising an exception.
+    :type   skip_missing_file:  bool
+    :param  chunk_size:         the number of pixels read and updated at once. The whole map is update at once if there
+                                are less pixels than the size of the chunk. The chunk size is automatically rounded to
+                                the number of pixels of the nearest whole number of HDF5 chunks.
+    :type   chunk_size:         bool
     """
+
+    def _normalise_attr(value):
+        """Convert an attribute value to a NumPy array with bytes decoded to str."""
+        arr = np.asarray(value)
+        if arr.dtype.kind == "S":  # fixed-length bytes, e.g. b"abc"
+            arr = np.char.decode(arr, "utf-8")
+        elif arr.dtype.kind == "O":  # object arrays, e.g. variable-length strings
+            arr = np.vectorize(lambda x: x.decode("utf-8") if isinstance(x, bytes) else x, otypes=[object])(arr)
+        return arr
+
+    def _attrs_equal(a, b):
+        """True if two attribute values are equal."""
+        a, b = _normalise_attr(a), _normalise_attr(b)
+        try:
+            return bool(np.array_equal(a, b))
+        except TypeError:
+            return bool(a.shape == b.shape and all(x == y for x, y in zip(a.ravel(), b.ravel())))
+
     # collect input filenames and make sure they exist
     infilenames = []
     for file_nr in file_numbers:
         if os.path.exists(infile_format.format(file_nr=file_nr)):
             infilenames.append(infile_format.format(file_nr=file_nr))
         else:
-            raise Exception("input file not found")
+            if skip_missing_file:
+                print(f"missing file\t: {infile_format.format(file_nr=file_nr)}")
+                continue
+            else:
+                raise Exception("input file not found")
 
     # gather map names
     if map_names[0] == "common":
@@ -571,27 +603,32 @@ def sum_maps(
 
                         # check maps being summed have matching attributes for nside and units
                         for k, v in input_dataset.attrs.items():
-                            if k != "Started":
-                                assert k in output_dataset.attrs  # check that it does exist
-                                assert v == output_dataset.attrs[k]  # check that attribute values are consistent
+                            if k in ["Started", "NumberOfParticles", "zmax", "zmin"]:
+                                continue
+                            assert k in output_dataset.attrs  # check that it does exist
+                            assert _attrs_equal(v, output_dataset.attrs[k])  # check static attrs match
 
                         # start updating the output
                         npix = input_dataset.shape[0]
 
                         # if high nside map then update by chunks
-                        if nside <= 4096:
-                            chunck_size = int(npix)
+                        if nside < 4096:
+                            chunk_size = int(npix)
                         else:
-                            chunck_size = 65536
+                            if input_dataset.chunks is not None:
+                                chunk_size_old = chunk_size
+                                chunk_dset = input_dataset.chunks[0]
+                                # rounded to a whole number of hdf5 dset chunks
+                                chunk_size = -(-chunk_size // chunk_dset) * chunk_dset
+                                if chunk_size_old != chunk_size:
+                                    print(f"updating chunk size: {chunk_size_old:d} -> {chunk_size:d}")
 
-                        for start in range(0, npix, chunck_size):
-                            end = int(min(start + chunck_size, npix))
+                        for start in range(0, npix, chunk_size):
+                            end = int(min(start + chunk_size, npix))
 
                             in_chunk = input_dataset[start:end]
                             out_chunk = output_dataset[start:end]
-
                             output_dataset[start:end] = in_chunk + out_chunk  # write over indexed values
-
                             running_totals[name] += np.sum(in_chunk)
 
                         output_map_total = np.sum(output_dataset)

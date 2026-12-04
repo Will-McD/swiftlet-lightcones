@@ -712,7 +712,7 @@ class Simulation:
         find_directory=None,
     ):
         """
-        Make the Simulation object of a box size and resolution label and a simulation name.
+        Define a Simulation object from the box size and resolution label, and the simulations name.
 
         For a simulation stored remotely, give remote (a hdfstream.RemoteDirectory) and base_dir_format, the
         simulation's directory relative to it, e.g. "FLAMINGO/{box_res}/{sim_name}".
@@ -813,7 +813,7 @@ class Simulation:
     @classmethod
     def from_path(cls, path, simulation_suite_name=None, snapshot_format=None, soap_format=None, output_list=None):
         """
-        Returns the paths for a simulation.
+        Define a Simulation using the given paths (relative or absolute).
 
         Get a simulation from its directory, <...>/<box_res>/<sim_name>,
         e.g. "/cosma8/data/dp004/flamingo/Runs/L1000N1800/HYDRO_FIDUCIAL".
@@ -848,13 +848,11 @@ class Simulation:
 
     def with_paths(self, directory=None, snapshot_format=None, soap_format=None, output_list=None, remote=None):
         """
-        A copy of the simulation in another directory, or with other snapshot, SOAP catalogue or output list paths,
-        or read from a remote directory.
+        Make a copy of the Simulation that is stored in another directory (local or remote), or with new paths for the
+        snapshots, SOAP catalogues or output lists.
 
-        Keepp the paths that are not None, and the remote directory if remote is None.
-        The paths are relative to the simulation's directory (or absolute).
-
-        Returns a Simulation.
+        Keep the paths that are not None, and the remote directory if remote=None.
+        The paths can be relative to the simulation's directory or absolute.
 
         :param  directory:          directory of the simulation
         :type   directory:          str or os.PathLike
