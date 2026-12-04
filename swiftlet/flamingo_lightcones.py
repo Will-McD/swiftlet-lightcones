@@ -8,6 +8,9 @@ from .config import SHELL_REDSHIFT_FILES, default_redshift_dir, download_shell_r
 # no public names: what is here is used by the rest of the package
 __all__ = []
 
+# the shell redshift file of each FLAMINGO box size: L1000 (1 Gpc) boxes use "L1", L2800 (2.8 Gpc) boxes "L2p8"
+SHELL_REDSHIFT_BOXES = {"L1000": "L1", "L2800": "L2p8"}
+
 
 def flamingo_shell_redshift_file(box, download=True):
     """
@@ -87,6 +90,27 @@ def flamingo_box_resolution(path):
             )
         )
     return matches.pop()
+
+
+def flamingo_shell_redshift_box(path):
+    """
+    Returns the FLAMINGO redshift shell file that corresponds to a simulations, found using a path to the lightcone
+    data.
+
+    Raises ValueError if the path has no FLAMINGO box size and resolution label, or one of a box size without a shell
+    redshift file.
+
+    :param  path:   path to the simulation data, e.g. "/cosma8/data/dp004/flamingo/Runs/L1000N1800/HYDRO_FIDUCIAL/..."
+    :type   path:   str
+    """
+    label = flamingo_box_resolution(path)
+    box = SHELL_REDSHIFT_BOXES.get(label.split("N")[0])
+    if box is None:
+        raise ValueError(
+            f"no FLAMINGO shell redshift file for the box of {label} (only {list(SHELL_REDSHIFT_BOXES)}): give the "
+            "file of the shell redshifts instead"
+        )
+    return box
 
 
 def flamingo_simulation_directory(path):

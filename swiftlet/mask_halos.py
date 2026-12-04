@@ -5,62 +5,84 @@ Mask selection of haloes for a given radius and mass range.
 
 This module runs with MPI only and needs both mpi4py and virgodc which are optionally installed
 (pip install "swiftlet-lightcones[mpi]").
+
+This module runs with MPI only. It needs mpi4py and virgodc (which are optionally installed;
+pip install "swiftlet-lightcones[mpi]") and h5py built with parallel HDF5.
+write_binary_masks checks all three before it starts, and stops with an error if any are missing.
 """
 
 import os
+
+__all__ = ["write_binary_masks"]
+
+PARALLEL_HDF5_HINT = (
+    "write_binary_masks writes the masks with every MPI rank into the same file, so it needs h5py built with parallel "
+    "HDF5 (i.e. h5py.get_config().mpi is True). h5py from PyPI is built without it,build h5py against a parallel HDF5: "
+    "HDF5_MPI=ON CC=mpicc pip install --no-binary=h5py h5py"
+)
+
 import numpy as np
 import h5py
 import healpy as hp
 import unyt
 from pathlib import Path
 from lightcone_io.units import units_from_attributes
-from .simulation_suites import OUTPUT_LIST_NAME, output_redshifts
-from .flamingo_lightcones import flamingo_shell_redshift_file, flamingo_simulation_directory
 from .snapshot_redshifts import snapshots_in_range
 from .mpi_support import import_mpi, import_virgo_mpi
+from .simulation_suites import Simulation, output_redshifts
+from .flamingo_lightcones import flamingo_shell_redshift_box, flamingo_shell_redshift_file
 import datetime as dt
 from contextlib import ExitStack
 
-__all__ = ["write_binary_masks"]
 
-MPI = import_mpi()
-phdf5, psort = import_virgo_mpi()
+def check_mpi(comm):
+    """
+    Check that 1) mpi4py and virgodc are installed, 2) comm is an MPI communicator, and 3) h5py can write in parallel.
 
-comm = MPI.COMM_WORLD
-comm_rank = comm.Get_rank()
-comm_size = comm.Get_size()
+    Raises ImportError if mpi4py or virgodc is missing, TypeError if comm isn't an MPI communicator, and RuntimeError if
+    h5py was built without parallel HDF5, each saying how to fix it.
+
+    :param  comm:   MPI communicator to make the masks with
+    :type   comm:   mpi4py.MPI.Comm
+    """
+    MPI = import_mpi()
+    import_virgo_mpi()
+    if not isinstance(comm, MPI.Comm):
+        raise TypeError(
+            f"write_binary_masks needs an MPI communicator as comm (e.g. mpi4py.MPI.COMM_WORLD), not "
+            f"{type(comm).__name__}"
+        )
+    if not h5py.get_config().mpi:
+        raise RuntimeError(PARALLEL_HDF5_HINT)
 
 
-def message(m):
+def message(m, comm):
     """
     Print a message with a timestamp on rank 0 only.
 
-    :param  m:  message to print
-    :type   m:  str
+    :param  m:      message to print
+    :type   m:      str
+    :param  comm:   MPI communicator
+    :type   comm:   mpi4py.MPI.Comm
     """
-    if comm_rank == 0:
+    if comm.Get_rank() == 0:
         current_time = dt.datetime.now()
         time_str = current_time.strftime("%H:%M:%S")
         print(f"[@{time_str}]:\t" + m)
 
 
-def rank_message(m, rank):
+def rank_message(m, comm):
     """
     Print a message with a timestamp and the rank number on each rank.
 
     :param  m:      message to print
     :type   m:      str
-    :param  rank:   rank number
-    :type   rank:   int
+    :param  comm:   MPI communicator
+    :type   comm:   mpi4py.MPI.Comm
     """
     current_time = dt.datetime.now()
     time_str = current_time.strftime("%H:%M:%S")
-    print(f"[Rank {rank:03d}] [@{time_str}]" + m)
-
-
-def get_num(x):
-    """Returns number."""
-    return int(x.split("/")[-2].lstrip().split("_")[-1])
+    print(f"[Rank {comm.Get_rank():03d}] [@{time_str}]" + m)
 
 
 def attr_scalar(value):
@@ -83,7 +105,7 @@ def native_endian(arr):
     return arr.astype(arr.dtype.newbyteorder("="))
 
 
-def exchange_particles(part_dest, arrays):
+def exchange_particles(part_dest, arrays, comm):
     """
     Verbatim copy of lightcone_io.smoothed_map.exchange_particles that cannot be simply imported.
 
@@ -95,13 +117,16 @@ def exchange_particles(part_dest, arrays):
     :type   part_dest:  numpy.ndarray
     :param  arrays:     1D or 2D arrays to exchange between ranks
     :type   arrays:     list
+    :param  comm:       MPI communicator
+    :type   comm:       mpi4py.MPI.Comm
     """
+    _, psort = import_virgo_mpi()
     send_arrays = []
     order = np.argsort(part_dest)
     for array in arrays:
         send_arrays.append(native_endian(array[order, ...]))
 
-    send_count = np.bincount(part_dest, minlength=comm_size)
+    send_count = np.bincount(part_dest, minlength=comm.Get_size())
     recv_count = np.zeros_like(send_count)
     comm.Alltoall(send_count, recv_count)
     send_offset = np.cumsum(send_count) - send_count
@@ -183,8 +208,70 @@ def rotate_cluster_coords(cluster_coords, map_rotator_object):
     return rotated_coords
 
 
+def read_soap_radius_and_mass(soap_fn, radius_prop, mass_prop, mass_unit_str, comm):
+    """
+    Read the radius and mass of the haloes of a SOAP catalogue, shared between the ranks of comm.
+
+    Returns {radius_prop: radius [comoving Mpc], mass_prop: mass [mass_unit_str]}, of this rank's part of the catalogue.
+
+    :param  soap_fn:        path of the SOAP catalogue
+    :type   soap_fn:        str
+    :param  radius_prop:    path to the radius property in the SOAP catalogue, e.g. 'SO/500_crit/SORadius'
+    :type   radius_prop:    str
+    :param  mass_prop:      path to the mass property in the SOAP catalogue, e.g. 'SO/500_crit/TotalMass'
+    :type   mass_prop:      str
+    :param  mass_unit_str:  units to convert the mass property to, e.g. 'Msun'
+    :type   mass_unit_str:  str
+    :param  comm:           MPI communicator
+    :type   comm:           mpi4py.MPI.Comm
+    """
+    phdf5, _ = import_virgo_mpi()
+    message(f"\treading soap file(s):\t{soap_fn}", comm)
+
+    # collective multifile read of soap catalogues
+    mf_soap = phdf5.MultiFile([soap_fn], comm=comm)
+
+    # load soap dataset
+    soap_data = mf_soap.read((radius_prop, mass_prop), read_attributes=True)
+
+    # gathering of soap files
+    if comm.Get_rank() == 0:
+        with h5py.File(soap_fn, "r") as f:
+            a = float(attr_scalar(f["SWIFT"]["Header"].attrs["Scale-factor"]))
+    else:
+        a = None
+
+    a = comm.bcast(a)
+
+    # store attrs
+    radius_attrs = soap_data[radius_prop].attrs
+    mass_attrs = soap_data[mass_prop].attrs
+
+    # convert units for mass and radius
+    soap_data[radius_prop] = phdf5.AttributeArray(
+        unyt.unyt_array(soap_data[radius_prop], units_from_attributes(soap_data[radius_prop])).to_value("Mpc"),
+        attrs=radius_attrs,
+    )
+
+    soap_data[mass_prop] = phdf5.AttributeArray(
+        unyt.unyt_array(soap_data[mass_prop], units_from_attributes(soap_data[mass_prop])).to_value(mass_unit_str),
+        attrs=mass_attrs,
+    )
+
+    # ensure radius is comoving
+    radius_a_exponent = float(attr_scalar(radius_attrs["a-scale exponent"]))
+    radius_physical = bool(attr_scalar(radius_attrs.get("Value stored as physical", 0)))
+
+    if radius_physical:
+        soap_data[radius_prop] = soap_data[radius_prop] / a
+    else:
+        soap_data[radius_prop] = soap_data[radius_prop] * a ** (radius_a_exponent - 1.0)
+
+    return soap_data
+
+
 def read_shell_halo_properties(
-    halo_filenames, soap_filenames, snapshot_numbers, radius_prop, mass_prop, mass_unit_str, comm
+    halo_filenames, soap_filenames, snapshot_numbers, radius_prop, mass_prop, mass_unit_str, comm, soap_cache=None
 ):
     """
     MPI-parallel replacement for looping over each snapshot contributing to a shell.
@@ -193,7 +280,7 @@ def read_shell_halo_properties(
 
     1. read a shell's halo lightcone files in a single collective read
     2. Cross-reference each snapshot's SOAP file, within the same snapshot,
-            for radius_prop and mass_prop via ``InputHalos/SOAPIndex``
+       for radius_prop and mass_prop via ``InputHalos/SOAPIndex``
     3. Convert the radius and mass properties from SOAP units to comoving Mpc and the given mass units
 
     Returns a dict of local per-halo arrays.
@@ -212,8 +299,15 @@ def read_shell_halo_properties(
     :type   mass_unit_str:      str
     :param  comm:               MPI communicator
     :type   comm:               mpi4py.MPI.Comm
+    :param  soap_cache:         {snapshot number: this rank's part of the converted SOAP radius and mass}, filled with
+                                the snapshots read. If None, nothing is kept
+    :type   soap_cache:         dict
     """
     comm_rank = comm.Get_rank()
+    phdf5, psort = import_virgo_mpi()
+
+    if soap_cache is None:
+        soap_cache = {}
 
     # halo lightcone properties to read
     halo_lightcone_datasets = (
@@ -225,6 +319,7 @@ def read_shell_halo_properties(
     )
     # collective multifile read of halo lightcones
     mf = phdf5.MultiFile(halo_filenames, comm=comm)
+
     # load halo lightcone dataset
     halo_data = mf.read(halo_lightcone_datasets, group="/", read_attributes=True)
 
@@ -248,44 +343,11 @@ def read_shell_halo_properties(
     for snapnum, soap_fn in zip(snapshot_numbers, soap_filenames):
         i1, i2 = snap_slice.get(int(snapnum), (0, 0))
 
-        message(f"\treading soap file(s):\t{snapnum}")
-
-        # collective multifile read of soap catalogues
-        mf_soap = phdf5.MultiFile([soap_fn], comm=comm)
-        # load soap dataset
-        soap_data = mf_soap.read((radius_prop, mass_prop), read_attributes=True)
-
-        # cheeky gathering of soap files
-        if comm_rank == 0:
-            with h5py.File(soap_fn, "r") as f:
-                a = float(attr_scalar(f["SWIFT"]["Header"].attrs["Scale-factor"]))
+        if int(snapnum) in soap_cache:
+            soap_data = soap_cache[int(snapnum)]  # read for the previous shell if stored in cache
         else:
-            a = None
-        a = comm.bcast(a)
-
-        # store attrs
-        radius_attrs = soap_data[radius_prop].attrs
-        mass_attrs = soap_data[mass_prop].attrs
-
-        # convert units for mass and radius
-        soap_data[radius_prop] = phdf5.AttributeArray(
-            unyt.unyt_array(soap_data[radius_prop], units_from_attributes(soap_data[radius_prop])).to_value("Mpc"),
-            attrs=radius_attrs,
-        )
-
-        soap_data[mass_prop] = phdf5.AttributeArray(
-            unyt.unyt_array(soap_data[mass_prop], units_from_attributes(soap_data[mass_prop])).to_value(mass_unit_str),
-            attrs=mass_attrs,
-        )
-
-        # Ensure radius is comoving
-        radius_a_exponent = float(attr_scalar(radius_attrs["a-scale exponent"]))
-        radius_physical = bool(attr_scalar(radius_attrs.get("Value stored as physical", 0)))
-
-        if radius_physical:
-            soap_data[radius_prop] = soap_data[radius_prop] / a
-        else:
-            soap_data[radius_prop] = soap_data[radius_prop] * a ** (radius_a_exponent - 1.0)
+            soap_data = read_soap_radius_and_mass(soap_fn, radius_prop, mass_prop, mass_unit_str, comm)
+            soap_cache[int(snapnum)] = soap_data
 
         if halo_data[radius_prop] is None:
             halo_data[radius_prop] = phdf5.AttributeArray(
@@ -342,13 +404,14 @@ def distribute_pixels(comm, nside):
     return nr_total_pixels, nr_local_pixels, local_offset, theta_boundary
 
 
-def mask_cluster_apertures_local(nside, cluster_coords, radius_mpc, local_offset, nr_local_pixels):
+def local_aperture_pixels(nside, cluster_coords, radius_mpc, local_offset, nr_local_pixels):
     """
-    Stamp each halo's aperture onto only a given rank's slice of the sky.
+    Find the pixels of each halo's aperture on a given rank's slice of the sky.
 
     global pixel indices [local_offset, local_offset + nr_local_pixels)
 
-    Returns the local mask, 0 inside a halo aperture and 1 otherwise. If zero haloes on rank, returns an all 1's mask.
+    Returns a list of the local pixel indices (from 0) in each halo's aperture, empty for a halo at the observer or
+    whose aperture misses the slice. They are found once per halo and aperture, and used for every mass bin.
 
     :param  nside:              nside of the map
     :type   nside:              int
@@ -362,7 +425,7 @@ def mask_cluster_apertures_local(nside, cluster_coords, radius_mpc, local_offset
     :type   nr_local_pixels:    int
     """
     cluster_coords = np.atleast_2d(np.asarray(cluster_coords, dtype=float))
-    n_clusters = cluster_coords.shape[0]
+    n_clusters = cluster_coords.shape[0] if cluster_coords.size else 0
 
     radius_mpc = np.atleast_1d(np.asarray(radius_mpc, dtype=float))
     if radius_mpc.size == 1 and n_clusters > 1:
@@ -370,18 +433,51 @@ def mask_cluster_apertures_local(nside, cluster_coords, radius_mpc, local_offset
     elif radius_mpc.size not in (0, n_clusters):
         raise ValueError(f"radius_mpc must be a scalar or have length {n_clusters}, got length {radius_mpc.size}")
 
-    local_mask = np.ones(nr_local_pixels, dtype=np.int32)
+    distances = np.linalg.norm(cluster_coords, axis=1) if n_clusters else np.zeros(0)
+    pixels = []
+
     for i in range(n_clusters):
-        pos = cluster_coords[i]
-        r = np.linalg.norm(pos)
+        r = distances[i]
         if r == 0:
+            pixels.append(np.zeros(0, dtype=np.int64))
             continue
-        sky_vec = pos / r
         half_angle = np.arctan(radius_mpc[i] / r)
-        disc_pixels = hp.query_disc(nside, sky_vec, half_angle)
+        disc_pixels = hp.query_disc(nside, cluster_coords[i] / r, half_angle)
+
         local_idx = disc_pixels - local_offset
-        local = (local_idx >= 0) & (local_idx < nr_local_pixels)
-        local_mask[local_idx[local]] = 0
+        pixels.append(local_idx[(local_idx >= 0) & (local_idx < nr_local_pixels)])
+
+    return pixels
+
+
+def mask_cluster_apertures_local(nside, cluster_coords, radius_mpc, local_offset, nr_local_pixels):
+    """
+    Stamp each halo's aperture onto only a given rank's slice of the sky.
+
+    global pixel indices [local_offset, local_offset + nr_local_pixels)
+
+    Returns the local mask, 0 inside a halo aperture and 1 otherwise, as numpy.uint8 values. If zero haloes on rank,
+    returns an all 1's mask.
+
+    :param  nside:              nside of the map
+    :type   nside:              int
+    :param  cluster_coords:     Cartesian comoving positions [Mpc] relative to the observer, shape (N, 3)
+    :type   cluster_coords:     numpy.ndarray
+    :param  radius_mpc:         comoving aperture radius [Mpc] for each halo, or a single radius for all haloes
+    :type   radius_mpc:         float or numpy.ndarray
+    :param  local_offset:       global index of the first pixel on this rank
+    :type   local_offset:       int
+    :param  nr_local_pixels:    number of pixels on this rank
+    :type   nr_local_pixels:    int
+    """
+    pixels = local_aperture_pixels(nside, cluster_coords, radius_mpc, local_offset, nr_local_pixels)
+    local_mask = np.ones(nr_local_pixels, dtype=np.uint8)
+    keep = np.ones(len(pixels), dtype=bool)
+    chosen = [pixels[i] for i in np.flatnonzero(keep)]
+
+    if chosen:
+        local_mask[np.concatenate(chosen)] = 0
+
     return local_mask
 
 
@@ -403,6 +499,7 @@ def route_halos_to_pixel_owners(theta_boundary, cluster_coords, radius_mpc, extr
     :param  comm:           MPI communicator
     :type   comm:           mpi4py.MPI.Comm
     """
+    comm_size = comm.Get_size()
     n = cluster_coords.shape[0]
 
     r = np.linalg.norm(cluster_coords, axis=1)
@@ -429,7 +526,7 @@ def route_halos_to_pixel_owners(theta_boundary, cluster_coords, radius_mpc, extr
     assert np.all(dest >= 0) & np.all(dest < comm_size)
 
     arrays_to_send = [cluster_coords[index, :], radius_mpc[index]] + [a[index, ...] for a in extra_arrays]
-    recv = exchange_particles(dest, arrays_to_send)
+    recv = exchange_particles(dest, arrays_to_send, comm)
     recv_coords, recv_radius = recv[0], recv[1]
     recv_extra = recv[2:]
     return recv_coords, recv_radius, recv_extra
@@ -439,8 +536,8 @@ _UNSET = object()
 
 
 def write_binary_masks(
+    simulation,
     halo_cat_format,
-    soap_cat_format,
     mass_property,
     radius_property,
     nshell,
@@ -457,15 +554,16 @@ def write_binary_masks(
     log_mass_bin_width=None,
     scale_radius=None,
     hdf5_dset_kwargs=_UNSET,
-    output_list=None,
+    shell_redshift_file=None,
 ):
     """
     Write binary halo masks per shell to a .hdf5 file.
 
+    :param  simulation:         the Simulation the halo lightcones were made from. Its SOAP catalogues, output
+                                list and box size are used (give other paths with Simulation.with_paths)
+    :type   simulation:         swiftlet.simulation_suites.Simulation
     :param  halo_cat_format:    formatted path to the halo lightcone files, with {lightcone_nr} and {snap_nr} fields
     :type   halo_cat_format:    str
-    :param  soap_cat_format:    formatted path to the SOAP catalogues, with a {snap_nr} field
-    :type   soap_cat_format:    str
     :param  mass_property:      path to SOAP catalogue values to use for the selection of haloes on the sky
                                 e.g. 'SO/500_crit/TotalMass' for M500c
     :type   mass_property:      str
@@ -478,10 +576,10 @@ def write_binary_masks(
     :type   nside:              int
     :param  latitudes:          latitude rotation angle per shell, applied to the halo positions
                                 (units of deg or equivalent)
-    :type   latitudes:          unyt.array.unyt_array
+    :type   latitudes:          numpy.ndarray or unyt.array.unyt_array
     :param  longitudes:         longitude rotation angle per shell, applied to the halo positions
                                 (units of deg or equivalent)
-    :type   longitudes:         unyt.array.unyt_array
+    :type   longitudes:         numpy.ndarray or unyt.array.unyt_array
     :param  lightcone_numbers:  lightcone numbers to make masks for
     :type   lightcone_numbers:  list
     :param  mask_filename:      name of the output mask file, prefixed with the lightcone number and bin method
@@ -508,24 +606,52 @@ def write_binary_masks(
                                 each halo. If None, then assume coefficients of 0.2, 0.5, 1.0, 2.0 and 5.0
     :type   scale_radius:       list or numpy.ndarray
     :param  hdf5_dset_kwargs:   keyword arguments passed to h5py create_dataset.
-                                    If not given, use gzip compression level 9 with shuffle. If None, no compression
+                                If not given, use gzip compression level 9 with shuffle. If None, no compression
     :type   hdf5_dset_kwargs:   dict
-    :param  output_list:        path of the simulation's output list, for the output redshifts of its snapshots. If
-                                None, the output_list.txt of the simulation directory in halo_cat_format
-    :type   output_list:        str
+    :param  shell_redshift_file:    path of the file of the shells' redshift ranges (a row of minimum and maximum
+                                    redshift per shell, comma separated). If None, FLAMINGO's file for the box size
+                                    of the simulation in halo_cat_format ("L1" for L1000 boxes, "L2p8" for L2800)
+    :type   shell_redshift_file:   str
     """
+    # MPI and parallel HDF5 are needed: stop here, saying what is missing, before anything is read
+    check_mpi(comm)
+    comm_rank = comm.Get_rank()
+    comm_size = comm.Get_size()
+
+    # only allow simulations with data stored locally on disk, no remote reading.
+    if not isinstance(simulation, Simulation):
+        raise TypeError(
+            f"write_binary_masks takes a swiftlet.Simulation, not {type(simulation).__name__}: e.g. "
+            'Simulation.from_label("L1000N1800", "HYDRO_FIDUCIAL")'
+        )
+    if simulation.remote is not None:
+        raise ValueError("write_binary_masks reads the halo lightcones and SOAP catalogues on disk, not remotely")
+
+    # check the binning method is allowed
     if bin_method not in ("discrete", "cumulative", "both"):
         raise ValueError(f"bin_method must be 'discrete', 'cumulative', or 'both', got {bin_method!r}")
 
+    # the halo lightcones, in the simulation's directory unless their path is absolute
+    halo_cat_format = os.path.join(simulation.directory, halo_cat_format)
+
     # the output redshift of each snapshot, to find the snapshots of each shell
-    if output_list is None:
-        output_list = os.path.join(flamingo_simulation_directory(halo_cat_format), OUTPUT_LIST_NAME)
-    snapshot_redshifts = output_redshifts(output_list)
+    snapshot_redshifts = output_redshifts(simulation)
+
+    # the rotation of each shell, in degrees: plain numbers are degrees
+    if hasattr(latitudes, "units"):
+        latitudes = unyt.unyt_array(latitudes).to("deg")
+    else:
+        latitudes = unyt.unyt_array(np.asarray(latitudes, dtype=float), "deg")
+
+    if hasattr(longitudes, "units"):
+        longitudes = unyt.unyt_array(longitudes).to("deg")
+    else:
+        longitudes = unyt.unyt_array(np.asarray(longitudes, dtype=float), "deg")
 
     if hdf5_dset_kwargs is _UNSET:
         hdf5_dset_kwargs = {
             "compression": "gzip",
-            "compression_opts": 9,
+            "compression_opts": 6,
             "shuffle": True,
         }
     elif hdf5_dset_kwargs is None:
@@ -576,6 +702,12 @@ def write_binary_masks(
     radius_scalings = radius_values(np.ones(1), scale_radius).flatten()
     n_radius = len(radius_scalings)
 
+    max_radius_scaling = float(np.max(radius_scalings))
+
+    # this rank's part of the radius and mass of the SOAP catalogue of each snapshot read for the last shell, kept
+    # for the next shell, which shares some of its snapshots
+    soap_cache = {}
+
     # Pixel decomposition
     nr_total_pixels, nr_local_pixels, local_offset, theta_boundary = distribute_pixels(comm, nside)
     assert nr_total_pixels == hp.nside2npix(nside)
@@ -591,23 +723,31 @@ def write_binary_masks(
             # Create directory and read redshifts on rank 0 before broadcasting
             directory_path = Path(output_dir)
             directory_path.mkdir(parents=True, exist_ok=True)
-            redshifts = np.loadtxt(flamingo_shell_redshift_file("L2p8"), delimiter=",")[:nshell]
+
+            # use boxsize and resolution to get the redshift shells of the simulation
+            if shell_redshift_file is None:
+                shell_redshift_file = flamingo_shell_redshift_file(flamingo_shell_redshift_box(simulation.box_res))
+            redshifts = np.atleast_2d(np.loadtxt(shell_redshift_file, delimiter=","))[:nshell]
 
         else:
             redshifts = None
         redshifts = comm.bcast(redshifts)
 
-        # With mpio driver, open files, create groups and
-        # write datasets + attributes on every rank.
+        # sanity check number of redshift shells
+        if len(redshifts) < nshell:
+            raise ValueError(f"nshell is {nshell}, but the shell redshift file has only {len(redshifts)} shells")
+
+        # With mpio driver, open files, create groups and write datasets + attributes on every rank.
         with ExitStack() as stack:  # use stack as safety net
             outfiles = {}
             MASKS = {}
             for method_name, log_mass_bins, prefix in method_specs:
                 n_mass = np.shape(log_mass_bins)[0]
                 output_filename = output_dir + f"/lightcone{lightcone_nr}." + prefix + mask_filename
-                message(output_dir)
+                message(output_dir, comm)
                 message(
-                    f"lightcone:\t{lightcone_nr}\nbin_method:\t{method_name}\nwriting to outputfile:\t{output_filename}"
+                    f"lightcone:\t{lightcone_nr}\nbinning:\t{method_name}\nwriting to outputfile:\t{output_filename}",
+                    comm,
                 )
 
                 # build output on each rank
@@ -617,7 +757,7 @@ def write_binary_masks(
                 # store mask metadata
                 meta_data = outfile.create_group("metadata")
                 meta_data.attrs["shells"] = np.arange(0, nshell, 1)
-                meta_data.attrs["redshift"] = np.arange(0, nshell * 0.05, 0.05)
+                meta_data.attrs["redshift_range"] = redshifts  # the redshift range of each shell
                 meta_data.attrs["nside"] = [nside]
                 meta_data.attrs["log_mass_bins"] = log_mass_bins
                 meta_data.attrs["radius_coef"] = radius_scalings
@@ -637,25 +777,27 @@ def write_binary_masks(
                         MASK[mask_str] = mask_data.create_dataset(
                             mask_str,
                             shape=(nshell, nr_total_pixels),
-                            dtype=np.int32,
+                            dtype=np.uint8,  # 0 or 1: one byte per pixel
                             chunks=(1, chunk_pixels),
                             **hdf5_dset_kwargs,
                         )
                 MASKS[method_name] = MASK
 
             for shell_nr in range(nshell):
-                message(f"\tloading haloes in shell {shell_nr}...")
+                message(f"\tloading haloes in shell {shell_nr}...", comm)
                 zmin = redshifts[shell_nr, 0]
                 zmax = redshifts[shell_nr, 1]
 
                 # add a 0.025 redshift buffer to each end to ensure complete overlap of haloes with selected lightcone
-                snapshot_numbers = snapshots_in_range(snapshot_redshifts, (zmin - 0.025, zmax + 0.025))[::-1]
+                # and not below redshift 0, for the first shell.
+                snapshot_numbers = snapshots_in_range(snapshot_redshifts, (max(zmin - 0.025, 0.0), zmax + 0.025))[::-1]
 
                 message(
                     (
                         f"\tredshift range:\t{zmin:.3f}-{zmax:.3f}, "
                         f"snapshot numbers:\t{snapshot_numbers[0]}-{snapshot_numbers[-1]}"
-                    )
+                    ),
+                    comm,
                 )
                 comm.barrier()  # collect ranks after establishing shell redshifts
 
@@ -663,7 +805,11 @@ def write_binary_masks(
                 halo_filenames = [
                     halo_cat_format.format(lightcone_nr=lightcone_nr, snap_nr=ii) for ii in snapshot_numbers
                 ]
-                soap_filenames = [soap_cat_format.format(snap_nr=ii) for ii in snapshot_numbers]
+                soap_filenames = [simulation.soap_file(ii) for ii in snapshot_numbers]
+
+                # keep only the SOAP catalogues of the last shell used
+                for snap_nr in [snap_nr for snap_nr in soap_cache if snap_nr not in set(map(int, snapshot_numbers))]:
+                    del soap_cache[snap_nr]
 
                 # shared reading of all catalogues for this shell
                 halo_data = read_shell_halo_properties(
@@ -674,6 +820,7 @@ def write_binary_masks(
                     mass_property,
                     mass_unit_str,
                     comm,
+                    soap_cache=soap_cache,
                 )
 
                 # get local redshifts and central masks
@@ -681,21 +828,21 @@ def write_binary_masks(
 
                 # if SO properties use centrals only
                 if ("SO/" in mass_property) or ("SO/" in radius_property):
-                    message("SO property detected, using centrals only in redshift range")
+                    message("SO property detected, using centrals only in redshift range", comm)
                     local_central = np.asarray(halo_data["InputHalos/IsCentral"])
                 else:
-                    message("no SO property detected, using all haloes in redshift range")
+                    message("no SO property detected, using all haloes in redshift range", comm)
                     local_central = np.ones(len(halo_data["Lightcone/Redshift"]), dtype=int)
                 m_redshift = (local_redshift >= zmin) & (local_redshift <= zmax) & (local_central == 1)
 
                 shell_total = comm.allreduce(len(m_redshift))
                 shell_kept = comm.allreduce(int(np.sum(m_redshift)))
-                message(f"shell:\t{shell_nr}, keep:\t{shell_kept}/{shell_total}")
+                message(f"shell:\t{shell_nr}, keep:\t{shell_kept}/{shell_total}", comm)
 
                 if shell_kept == 0:
                     # No kept halos anywhere in this shell so skip the
                     # rotation, routing and mass-bin work
-                    ones = np.ones(nr_local_pixels, dtype=np.int32)
+                    ones = np.ones(nr_local_pixels, dtype=np.uint8)
 
                     for method_name, log_mass_bins, _prefix in method_specs:
                         n_mass = np.shape(log_mass_bins)[0]
@@ -725,27 +872,43 @@ def write_binary_masks(
                 if map_rotator_object is not None and local_centre.shape[0] > 0:
                     local_centre = rotate_cluster_coords(local_centre, map_rotator_object)
 
+                # send each halo, once, to the ranks its largest aperture reaches. Every smaller aperture is within this
+                # so the same haloes are used for every radius
+                recv_coords, _, (recv_radius_1d, recv_mass) = route_halos_to_pixel_owners(
+                    theta_boundary,
+                    local_centre,
+                    local_radius_1d * max_radius_scaling,
+                    [local_radius_1d, local_mass],
+                    comm,
+                )
+
+                # get the haloes of each mass bin of each bin method
+                # transform bin edges from log10 to real
+                in_mass_bin = {
+                    method_name: [
+                        (recv_mass > 10 ** log_mass_bins[mj][0]) & (recv_mass <= 10 ** log_mass_bins[mj][1])
+                        for mj in range(np.shape(log_mass_bins)[0])
+                    ]
+                    for method_name, log_mass_bins, _prefix in method_specs
+                }
+
                 # iterate through radii to draw apertures
                 for ri in range(n_radius):
-                    radius_this_ri = local_radius_1d * radius_scalings[ri]
-                    recv_coords, recv_radius, (recv_mass,) = route_halos_to_pixel_owners(
-                        theta_boundary, local_centre, radius_this_ri, [local_mass], comm
+                    # the pixels of each halo's aperture on this rank, found once for every mass bin and bin method
+                    pixels = local_aperture_pixels(
+                        nside, recv_coords, recv_radius_1d * radius_scalings[ri], local_offset, nr_local_pixels
                     )
-
                     # iterate through mass bins per bin method
-                    for method_name, log_mass_bins, _prefix in method_specs:
-                        n_mass = np.shape(log_mass_bins)[0]
+                    for method_name, _log_mass_bins, _prefix in method_specs:
                         MASK = MASKS[method_name]
-                        for mj in range(n_mass):
+                        for mj, m_mass in enumerate(in_mass_bin[method_name]):
                             mask_str = f"R{ri:d}_M{mj:d}"  # output mask name
-                            m_mass = (recv_mass > 10 ** log_mass_bins[mj][0]) & (
-                                recv_mass <= 10 ** log_mass_bins[mj][1]
-                            )  # transform bin edges from log10 to real
 
                             # local mask for haloes in redshift range and mass bin
-                            local_mask = mask_cluster_apertures_local(
-                                nside, recv_coords[m_mass], recv_radius[m_mass], local_offset, nr_local_pixels
-                            )
+                            local_mask = np.ones(nr_local_pixels, dtype=np.uint8)
+                            chosen = [pixels[i] for i in np.flatnonzero(m_mass)]
+                            if chosen:
+                                local_mask[np.concatenate(chosen)] = 0
 
                             # Each rank writes into the same collective dataset
                             with MASK[mask_str].collective:
@@ -756,9 +919,9 @@ def write_binary_masks(
                             f"lightcone {lightcone_nr},\t{ri + 1:d}/{n_radius:d} masks "
                             f"completed [radius < {radius_scalings[ri]} {radius_property}]"
                         ),
-                        comm_rank,
+                        comm,
                     )
 
                 comm.barrier()  # use barrier to collect ranks per shell iteration
 
-            rank_message(f"Completed {mass_property} masks for lightcone {lightcone_nr} shells 0 - {nshell}", comm_rank)
+            rank_message(f"Completed {mass_property} masks for lightcone {lightcone_nr} shells 0 - {nshell}", comm)
