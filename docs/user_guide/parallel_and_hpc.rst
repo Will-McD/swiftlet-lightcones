@@ -105,7 +105,7 @@ MPI communicator:
        with ``redistribute_particles=True`` they are shared evenly between the ranks before being returned.
 
    * - :meth:`SnapshotLightcone.place_halos_in_shell`
-     - the SOAP catalogues are split into chunks of ``soap_chunk_size`` rows (if ``None``, one chunks per rank), shared
+     - the SOAP catalogues are split into chunks of ``soap_chunk_size`` rows (if ``None``, one chunk per rank), shared
        between the ranks. Each rank returns the haloes it placed; with ``redistribute_halos=True`` they are then shared
        evenly between the ranks. Without ``comm``, ``MPI.COMM_WORLD`` is used if there is more than one rank.
 

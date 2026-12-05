@@ -12,7 +12,10 @@ Every snapshot file is opened with :func:`open_file` and every slice of particle
         dataset = snapshot["PartType1/Coordinates"]
         coordinates = read_slices(dataset, starts=[0, 1000], lengths=[10, 20])
 
+
 A remote dataset is read with one ``request_slices`` call for all the slices.
+A chunked hdf5 dataset stored locally, on disk, is read in blocks of whole HDF5 chunks, each holding a run of slices
+that are then cut out in memory.
 :func:`read_slices` works for read simulations and SOAP catalogues that are disk and remote.
 
 When reading remote datasets :class:`RequestCap` holds the number of read requests across the MPI ranks to a maximum of
@@ -147,12 +150,14 @@ def check_slices(starts, lengths):
     return starts, lengths
 
 
-def read_slices(dataset, starts, lengths, dtype=None, cap=None):
+def _read_slice_by_slice(dataset, starts, lengths, dtype=None, cap=None):
     """
     Returns the rows [start, start + length) of a dataset for each slice given, joined in order along the first axis.
 
-    A remote dataset is read with one request for all the slices and a local dataset is read per slice into one array.
-    Slices with no assigned rows are skipped.
+    DEPRECATED VERSION OF read_slices AND SHOULD NOT BE USED GOING FORWARD
+
+    Each chunk holds a run of slices with no whole unused hdf5 chunks between them or slice by slice if it isn't
+    chunked. Slices with no assigned rows are skipped.
 
     :param  dataset:    the dataset to read, along its first axis: an h5py.Dataset or a remote dataset
     :type   dataset:    h5py.Dataset
@@ -174,8 +179,7 @@ def read_slices(dataset, starts, lengths, dtype=None, cap=None):
         return values
 
     with cap.slot() if cap is not None else nullcontext():
-        # remote: one request for every slice
-        if hasattr(dataset, "request_slices"):
+        if hasattr(dataset, "request_slices"):  # remote: one request for every slice
             slices = [np.s_[int(start) : int(start + length)] for start, length in zip(starts, lengths)]
             if dtype == np.dtype(dataset.dtype):
                 dataset.request_slices(slices, dest=values)
@@ -191,6 +195,137 @@ def read_slices(dataset, starts, lengths, dtype=None, cap=None):
                 )
             dataset.id.read(h5py.h5s.create_simple(values.shape), file_space, values)
     return values
+
+
+def read_slices(dataset, starts, lengths, dtype=None, cap=None):
+    """
+    Returns the rows [start, start + length) of a dataset for each slice given, joined in order along the first axis.
+
+    Each chunk holds a run of slices with no whole unused hdf5 chunks between them or slice by slice if it isn't
+    chunked. Slices with no assigned rows are skipped.
+
+    :param  dataset:    the dataset to read, along its first axis: an h5py.Dataset or a remote dataset
+    :type   dataset:    h5py.Dataset
+    :param  starts:     first row of each slice, in ascending order
+    :type   starts:     numpy.ndarray
+    :param  lengths:    number of rows of each slice
+    :type   lengths:    numpy.ndarray
+    :param  dtype:      dtype of the array returned. If None, the dataset's
+    :type   dtype:      numpy.dtype
+    :param  cap:        held for the request, so at most its number of requests are in flight across MPI ranks. If
+                        None, no cap
+    :type   cap:        RequestCap
+    """
+    starts, lengths = check_slices(starts, lengths)
+    dtype = np.dtype(dtype or dataset.dtype)
+    values = np.empty((int(np.sum(lengths)),) + tuple(dataset.shape[1:]), dtype=dtype)
+
+    if len(starts) == 0:
+        return values
+
+    with cap.slot() if cap is not None else nullcontext():
+        if hasattr(dataset, "request_slices"):  # remote: one request for every slice
+            slices = [np.s_[int(start) : int(start + length)] for start, length in zip(starts, lengths)]
+            if dtype == np.dtype(dataset.dtype):
+                dataset.request_slices(slices, dest=values)
+            else:
+                values[...] = dataset.request_slices(slices)
+        else:  # on disk: one read of the union of the slices
+            _read_on_disk(dataset, starts, lengths, values)
+
+    return values
+
+
+def _dset_chunk_blocks(starts, ends, chunk_rows, block_chunks):
+    """
+    Group slices, in order, into the blocks read at once from a chunked dataset and no chunk is split over two blocks.
+
+    A block starts at the HDF5 chunk holding the first row of its first slice. The next slice joins the block if no
+    whole chunk lies unused between it and the slice before (so no chunk is decompressed only to be thrown away), and
+    the block still ends within block_rows rows of its start.
+
+    Returns the index of the first slice of each block, and one past its last.
+
+    :param  starts:         first row of each slice, in ascending order, not overlapping
+    :type   starts:         numpy.ndarray
+    :param  ends:           one past the last row of each slice
+    :type   ends:           numpy.ndarray
+    :param  chunk_rows:     rows in an HDF5 chunk of the dataset
+    :type   chunk_rows:     int
+    :param  block_chunks:   most chunks in a block
+    :type   block_chunks:   int
+    """
+    first_chunk = starts // chunk_rows
+    stop_chunk = (ends - 1) // chunk_rows + 1  # one past the last chunk of each slice
+    # a new run of chunks where a slice starts after a chunk no slice before it reached
+    reached = np.maximum.accumulate(stop_chunk)
+    new_run = np.concatenate([[True], first_chunk[1:] > reached[:-1]])
+    run_first = first_chunk[new_run]
+    run_stop = np.maximum.reduceat(stop_chunk, np.flatnonzero(new_run))
+
+    # each run cut into blocks of at most block_chunks chunks
+    nr_blocks = -(-(run_stop - run_first) // block_chunks)
+    block_first = np.repeat(run_first, nr_blocks) + block_chunks * (
+        np.arange(int(np.sum(nr_blocks))) - np.repeat(np.cumsum(nr_blocks) - nr_blocks, nr_blocks)
+    )
+    block_stop = np.minimum(block_first + block_chunks, np.repeat(run_stop, nr_blocks))
+
+    return block_first.astype(np.int64), block_stop.astype(np.int64)
+
+
+def _read_on_disk(dataset, starts, lengths, values):
+    """
+    Read slices of a h5py dataset joined in order along the first axis.
+
+    HDF5 decompresses a chunk of a dataset whole, and selecting many slices at once (a union of hyperslabs) grows with
+    the square of their number.
+    A chunked dataset is read in units of whole chunks, each holding a run of slices then cut out in memory. A slice
+    alone in its block is read straight into values. A dataset that isn't chunked is read slice by slice, straight into
+    values.
+
+    :param  dataset:    the dataset to read, along its first axis
+    :type   dataset:    h5py.Dataset
+    :param  starts:     first row of each slice, in ascending order, not overlapping, with lengths of at least 1
+    :type   starts:     numpy.ndarray
+    :param  lengths:    number of rows of each slice
+    :type   lengths:    numpy.ndarray
+    :param  values:     the array to read into, of sum(lengths) rows
+    :type   values:     numpy.ndarray
+    """
+    ends = starts + lengths
+    out = np.cumsum(lengths) - lengths  # where each slice goes in values
+
+    # if not chunked then read slice-by-slice directly
+    if dataset.chunks is None:
+        for start, end, at in zip(starts, ends, out):
+            dataset.read_direct(values, np.s_[int(start) : int(end)], np.s_[int(at) : int(at + end - start)])
+        return
+
+    chunk_rows = int(dataset.chunks[0])
+    row_bytes = values.dtype.itemsize * int(np.prod(values.shape[1:], dtype=np.int64))
+
+    # the most bytes read at once from a chunked dataset on disk when several slices are read together
+    read_block_bytes = 64 * 2**20
+
+    block_chunks = max(read_block_bytes // max(row_bytes * chunk_rows, 1), 1)
+
+    for block_first, block_stop in zip(*_dset_chunk_blocks(starts, ends, chunk_rows, block_chunks)):
+        # the slices with rows in the block, and the rows of the block they cover
+        lo = int(np.searchsorted(ends, block_first * chunk_rows, side="right"))
+        hi = int(np.searchsorted(starts, block_stop * chunk_rows, side="left"))
+        first = max(int(starts[lo]), int(block_first) * chunk_rows)
+        last = min(int(ends[hi - 1]), int(block_stop) * chunk_rows)
+        if hi - lo == 1:  # one slice: straight into values
+            at = int(out[lo]) + first - int(starts[lo])
+            dataset.read_direct(values, np.s_[first:last], np.s_[at : at + last - first])
+            continue
+
+        # iterate through each chunk
+        block = np.empty((last - first,) + values.shape[1:], dtype=values.dtype)
+        dataset.read_direct(block, np.s_[first:last])
+        for k in range(lo, hi):
+            a, b = max(int(starts[k]), first), min(int(ends[k]), last)  # the part of slice k in the block
+            values[out[k] + a - starts[k] : out[k] + b - starts[k]] = block[a - first : b - first]
 
 
 class RequestCap:
