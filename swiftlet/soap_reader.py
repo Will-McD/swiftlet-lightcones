@@ -16,6 +16,7 @@ __all__ = [
     "read_soap_selected_rows",
     "select_soap_rows",
     "soap_catalogue_length",
+    "soap_catalogue_layout",
 ]
 
 # The units of SOAP properties, soap_unit_registry and soap_units_from_attributes, are adapted from virgo.formats.swift
@@ -180,6 +181,22 @@ def soap_catalogue_length(filename, property_name="InputHalos/HaloCatalogueIndex
     """
     with open_file(filename, remote) as infile:
         return infile[property_name].shape[0]
+
+
+def soap_catalogue_layout(filename, property_names, remote=None):
+    """
+    Returns a tuple (number of rows of a SOAP catalogue, rows of the smallest whole HDF5 chunk of the given properties).
+
+    :param  filename:       filename of SOAP catalogue
+    :type   filename:       str
+    :param  property_names: the properties read together, the first of which gives the number of rows
+    :type   property_names: list
+    :param  remote:         the remote directory the catalogue is in. If None, on disk
+    :type   remote:         hdfstream.RemoteDirectory
+    """
+    with open_file(filename, remote) as infile:
+        datasets = [infile[name] for name in property_names]
+        return datasets[0].shape[0], _whole_chunks(1, datasets)
 
 
 def _whole_chunks(expected_chunk_size, datasets):

@@ -11,7 +11,8 @@ import unyt
 import lightcone_io.healpix_maps as hm
 from . import snapshot_units as sw_units
 from .threads import limit_openmp_threads
-from .flamingo_lightcones import flamingo_shell_redshift_file
+from . import hdf5stream_reader
+from .flamingo_lightcones import flamingo_shell_redshift_box, flamingo_shell_redshift_file
 
 __all__ = ["write_rotated_lightcone_chunks", "sum_maps", "rotate_map", "rotate_map_fast", "get_related_ipix"]
 
@@ -212,7 +213,7 @@ def rotate_map(base_map, theta, phi, ell_max=None, map_rotator_object=None):
         return map_rotator_object.rotate_map_alms(base_map.astype(np.float64), lmax=ell_max), map_rotator_object
 
 
-def rotate_map_fast(base_map, theta, phi, nside, ell_max=None, map_rotator_object=None):
+def rotate_map_fast(base_map, theta, phi, nside, ell_max=None, map_rotator_object=None, map2alm_iter=3):
     """
     Rotate a given map in alm space via the passed as theta (co-latitude) and phi (longitude), using the healpix map
     pixel weights if possible.
@@ -231,6 +232,8 @@ def rotate_map_fast(base_map, theta, phi, nside, ell_max=None, map_rotator_objec
     :type   ell_max:            int
     :param  map_rotator_object: rotator to use. If None, one is created from theta and phi
     :type   map_rotator_object: healpy.rotator.Rotator
+    :param  map2alm_iter:       iterations of healpy's map2alm (3, healpy's default; fewer is faster but less exact)
+    :type   map2alm_iter:       int
     """
     if theta == 0.0 and phi == 0.0:
         return base_map, map_rotator_object
@@ -241,7 +244,11 @@ def rotate_map_fast(base_map, theta, phi, nside, ell_max=None, map_rotator_objec
 
     with limit_openmp_threads():  # healpy alm transforms use threads set by SWIFTLET_MAX_THREADS
         alm = hp.map2alm(
-            base_map.astype(np.float64), lmax=ell_max, use_pixel_weights=True, iter=3, datapath=HEALPY_PIXEL_WEIGHTS
+            base_map.astype(np.float64),
+            lmax=ell_max,
+            use_pixel_weights=True,
+            iter=map2alm_iter,
+            datapath=HEALPY_PIXEL_WEIGHTS,
         )
         alm_rot = map_rotator_object.rotate_alm(alm, lmax=ell_max)
         map_rot = hp.alm2map(alm_rot, nside=nside, lmax=ell_max)
@@ -250,6 +257,101 @@ def rotate_map_fast(base_map, theta, phi, nside, ell_max=None, map_rotator_objec
 
 
 _UNSET = object()
+
+# default compression of the maps written by sum_maps and write_rotated_lightcone_chunks
+MAP_DSET_KWARGS = {"compression": "gzip", "compression_opts": 4, "shuffle": True}
+
+
+def _rotation_groups(theta_deg, phi_deg):
+    """
+    Group consecutive shells (maps) with the same rotation angles.
+
+    Returns a list of (first, stop) positions of each group.
+
+    :param  theta_deg:  co-latitude of each shell's rotation [deg]
+    :type   theta_deg:  numpy.ndarray
+    :param  phi_deg:    longitude of each shell's rotation [deg]
+    :type   phi_deg:    numpy.ndarray
+    """
+    theta_deg = np.asarray(theta_deg, dtype=float)
+    phi_deg = np.asarray(phi_deg, dtype=float)
+    if len(theta_deg) == 0:  # no groups based on rotations
+        return []
+    change = np.flatnonzero((np.diff(theta_deg) != 0) | (np.diff(phi_deg) != 0)) + 1
+    edges = np.concatenate([[0], change, [len(theta_deg)]]).astype(int)
+    return [(int(first), int(stop)) for first, stop in zip(edges[:-1], edges[1:])]
+
+
+class _ShellMaps:
+    """
+    The maps of the shells of a lightcone read as LightconeIO's shell arrays (basedir and basename), or one file per
+    shell from a formatted path with a {file_nr} (or {shell_nr}) field.
+
+    :param  basedir:    directory of the lightcone_io maps, or the formatted path of one file per shell
+    :type   basedir:    str
+    :param  basename:   base name of the lightcone_io map files, or None for a formatted path
+    :type   basename:   str
+    :param  remote_dir: remote directory the files are in, or None for files on disk
+    :type   remote_dir: hdfstream.RemoteDirectory
+    """
+
+    def __init__(self, basedir, basename, remote_dir=None):
+        self.remote_dir = remote_dir
+        if basename is None:
+            if "{file_nr" not in str(basedir) and "{shell_nr" not in str(basedir):
+                raise ValueError(
+                    f"without a basename, basedir must be a formatted path with a {{file_nr}} (or {{shell_nr}}) field "
+                    f"for the shell number, not {basedir!r}"
+                )
+            self.infile_format, self.shell_arr = str(basedir), None
+        else:
+            self.infile_format, self.shell_arr = None, hm.ShellArray(basedir, basename, remote_dir=remote_dir)
+
+    def filename(self, shell_nr):
+        """Path of a shell's file from a formatted path."""
+        return self.infile_format.format(file_nr=int(shell_nr), shell_nr=int(shell_nr))
+
+    @property
+    def nr_shells(self):
+        """The Number of shells from a formatted path found."""
+        if self.shell_arr is not None:
+            return self.shell_arr.nr_shells
+        # search consecutive file numbers until the paths no longer exist
+        nr_shells = 0
+        while hdf5stream_reader.file_exists(self.filename(nr_shells), self.remote_dir):
+            nr_shells += 1
+        return nr_shells
+
+    def map_names(self, shell_nr):
+        """Names of the maps (i.e. hdf5 datasets with an nside) of a shell."""
+        if self.shell_arr is not None:
+            return list(self.shell_arr[int(shell_nr)].map_names)
+        filename = self.filename(shell_nr)
+        if not hdf5stream_reader.file_exists(filename, self.remote_dir):
+            raise FileNotFoundError(f"no file for shell {shell_nr}: {filename}")
+        with hdf5stream_reader.open_file(filename, self.remote_dir) as infile:
+            return [name for name in infile if "nside" in infile[name].attrs]
+
+    def nside(self, shell_nr, name):
+        """Nside of a shell's map."""
+        if self.shell_arr is not None:
+            return int(self.shell_arr[int(shell_nr)][name].nside)
+        with hdf5stream_reader.open_file(self.filename(shell_nr), self.remote_dir) as infile:
+            return int(np.ravel(infile[name].attrs["nside"])[0])
+
+    def read(self, shell_nr, name):
+        """A map as a unyt array if its units are in its attributes (the same as lightcone_io)."""
+        if self.shell_arr is not None:
+            return self.shell_arr[int(shell_nr)][name][...]
+        with hdf5stream_reader.open_file(self.filename(shell_nr), self.remote_dir) as infile:
+            dataset = infile[name]
+            values = dataset[...]
+            try:
+                from lightcone_io.units import units_from_attributes
+
+                return unyt.unyt_array(values, units_from_attributes(dataset))
+            except KeyError:  # no units in the attributes
+                return values
 
 
 def write_rotated_lightcone_chunks(
@@ -260,7 +362,6 @@ def write_rotated_lightcone_chunks(
     phi_arr_deg,
     output_filename,
     output_nside,
-    input_nside,
     remote_dir=None,
     shell_range=None,
     unit_conversion_func=None,
@@ -268,16 +369,29 @@ def write_rotated_lightcone_chunks(
     ell_max=None,
     save_chunks=False,
     hdf5_dset_kwargs=_UNSET,
+    shell_redshift_file=None,
+    map2alm_iter=3,
 ):
     """
-    For a given set of rotation angles per shell, sum all shells along the line of sight that share the same angles.
+    Make an integrated HEALPix map for a given set of rotation angles per shell by summing all shells along the line of
+    sight that share the same angles.
 
     Each chunk is rotated and the sum of all chunks is written to the output file.
+    Consecutive shells (maps), with the same rotation angles are grouped together into chunks. Each chunk's shells
+    are summed, rotated by the chunk's angles (unless both are zero) and then written to the output file, map by map.
+    Only one map's chunk and total are held in memory at a time.
 
-    :param  basedir:                directory containing the lightcone healpix maps
+    For FLAMINGO lightcones (built on-the-fly) they are read with LightconeIO's as a Shell Array, in which case a
+    basedir and basename need to be given as done when reading maps with LightconeIO.
+    For non-standard FLAMINGO lightcones or any other set of healpix maps stored as hdf5 files, pass a formatted path
+    as basedir that points towrds the file holding the maps and set basename=None.
+
+    :param  basedir:                diirectory containing the lightcone healpix maps, or a formatted path to one file
+                                    per shell with a {file_nr} (or {shell_nr}) field for the shell number, as sum_maps
+                                    takes, e.g. "maps/lightcone0.shell_{file_nr}.hdf5"
     :type   basedir:                str
-    :param  basename:               base name of the lightcone healpix map files
-    :type   basename:               str
+    :param  basename:               base name of the lightcone healpix map files, or None if basedir is a formatted
+    :type   basename:               str or None
     :param  map_names:              map names (quantities or datasets) to sum and rotate in chunks, e.g. ["TotalMass"]
     :type   map_names:              list
     :param  theta_arr_deg:          theta (co-latitude) values per shell [deg]
@@ -288,82 +402,89 @@ def write_rotated_lightcone_chunks(
     :type   output_filename:        str
     :param  output_nside:           nside of the output maps
     :type   output_nside:           int
-    :param  input_nside:            nside of the input maps
-    :type   input_nside:            int
     :param  remote_dir:             for reading healpix maps from a remote directory as done with lightcone_io
     :type   remote_dir:             str
     :param  shell_range:            shell number of the minimum and maximum shell to consider. If None, use all shells
     :type   shell_range:            tuple
     :param  unit_conversion_func:   optional function for additional unit conversion prior to rotating maps
     :type   unit_conversion_func:   function
-    :param  rotate_nside:           nside the maps are rotated at. If None, use input_nside
+    :param  rotate_nside:           nside the maps are rotated at. If None, the nside of the maps (read from the first
+                                    shell's first map) is used.
     :type   rotate_nside:           int
     :param  ell_max:                maximum multipole used in the rotation
     :type   ell_max:                int
     :param  save_chunks:            If True, write each individual chunk to the output file
     :type   save_chunks:            bool
     :param  hdf5_dset_kwargs:       keyword arguments passed to h5py create_dataset.
-                                        If not given, use gzip compression level 9 with shuffle.
-                                        If None, default h5py compression applied
+                                    If not given, use gzip compression level 9 with shuffle.
+                                    If None, default h5py compression applied
     :type   hdf5_dset_kwargs:       dict
+    :param  shell_redshift_file:    path of the file of the shells' redshift ranges (a row of minimum and maximum
+                                    redshift per shell, comma separated). If None, FLAMINGO's file for the box size in
+                                    basedir ("L1" for L1000 boxes, "L2p8" for L2800)
+    :type   shell_redshift_file:    str
+    :param  map2alm_iter:           iterations of healpy's map2alm when rotating with pixel weights (rotate_map_fast)
+    :type   map2alm_iter:           int
     """
     if hdf5_dset_kwargs is _UNSET:
-        hdf5_dset_kwargs = {
-            "compression": "gzip",
-            "compression_opts": 9,
-            "shuffle": True,
-        }
+        hdf5_dset_kwargs = dict(MAP_DSET_KWARGS)
     elif hdf5_dset_kwargs is None:
         hdf5_dset_kwargs = {}
 
     from lightcone_io.downsample_maps import get_power
 
-    def write_dataset(outfile, name, data, dset_dtype=np.float64):
-        """
-        Write dataset to the output file, replacing any existing dataset with the same name.
+    def write_dataset(group, name, data):
+        """Write a map to the output file (or a group of it), replacing any existing dataset with the same name."""
+        if name in group:
+            del group[name]
+        group.create_dataset(name, data=data, dtype=np.float64, **hdf5_dset_kwargs)
 
-        Assume gzip=9 and shuffle=True.
-        """
-        if name in outfile:
-            del outfile[name]
-        outfile.create_dataset(name, data=data, dtype=dset_dtype, **hdf5_dset_kwargs)
-
-    # Open the lightcone map shell array
-    shell_arr = hm.ShellArray(basedir, basename, remote_dir=remote_dir)
+    # Open the maps of the lightcone's shells
+    shell_maps = _ShellMaps(basedir, basename, remote_dir=remote_dir)
 
     if shell_range is None:
-        numb_shells = shell_arr.nr_shells
-        shell_numbers = np.arange(0, numb_shells + 1)
+        shell_numbers = np.arange(shell_maps.nr_shells)
+        if len(shell_numbers) == 0:
+            raise FileNotFoundError(f"no lightcone shells found for {basedir!r}")
     else:
         shell_numbers = np.arange(shell_range[0], shell_range[1] + 1)
-        numb_shells = len(shell_numbers)
 
-    # update rotation angles
-    theta_arr_deg = sw_units.apply_expected_units(theta_arr_deg, unyt.Unit("degree"))[shell_numbers]
-    phi_arr_deg = sw_units.apply_expected_units(phi_arr_deg, unyt.Unit("degree"))[shell_numbers]
+    # rotation angles
+    theta_arr_deg = sw_units.apply_expected_units(theta_arr_deg, unyt.Unit("degree"))[shell_numbers]  # check units
+    phi_arr_deg = sw_units.apply_expected_units(phi_arr_deg, unyt.Unit("degree"))[shell_numbers]  # check units
 
-    theta_unique, indices_theta = np.unique(theta_arr_deg, return_index=True)
-    phi_unique, indices_phi = np.unique(phi_arr_deg, return_index=True)
-    chunk_num = np.hstack([indices_theta[np.argsort(indices_theta)], numb_shells])
-    theta_rot = theta_unique[np.argsort(indices_theta)]
-    phi_rot = phi_unique[np.argsort(indices_phi)]
-    nrot = len(theta_rot)
+    # group shells by rotation angles
+    chunks = _rotation_groups(theta_arr_deg.to_value("degree"), phi_arr_deg.to_value("degree"))
 
-    if input_nside == 16384:
-        input_nside = 8192
+    # angles to rotate each group by
+    theta_rot = unyt.unyt_array([theta_arr_deg[first].to_value("degree") for first, _ in chunks], "degree")
+    phi_rot = unyt.unyt_array([phi_arr_deg[first].to_value("degree") for first, _ in chunks], "degree")
+    nrot = len(chunks)
+
+    # check every shell has the maps before anything is read or written
+    for shell_nr in shell_numbers:
+        available = shell_maps.map_names(shell_nr)
+        for map_quantity in map_names:
+            if map_quantity not in available:
+                raise ValueError(f"{map_quantity} not found in shell {shell_nr}\nAvailable maps: {available}")
+
+    # rotate at the nside of the maps, but nside 16384 maps at 8192 due to current limits of healpy
     if rotate_nside is None:
-        rotate_nside = input_nside
+        input_nside = shell_maps.nside(shell_numbers[0], map_names[0])
+        rotate_nside = 8192 if input_nside == 16384 else input_nside
 
     in_npix = hp.nside2npix(rotate_nside)
     out_npix = hp.nside2npix(output_nside)
 
-    # load all redshifts for any FLAMINGO lightcone
-    redshifts = np.loadtxt(flamingo_shell_redshift_file("L2p8"), delimiter=",")[shell_numbers, :]
+    # the redshift range of each shell
+    if shell_redshift_file is None:
+        # if None assume FLAMINGOs shell redshifts
+        shell_redshift_file = flamingo_shell_redshift_file(flamingo_shell_redshift_box(basedir))
+    redshifts = np.loadtxt(shell_redshift_file, delimiter=",", ndmin=2)[shell_numbers, :]
 
     update_str = (
-        f"total number of rotations:\t{nrot}"
-        + f"\ntotal range of shell numbers:\t{shell_numbers[0]}, {shell_numbers[-1]}\n"
-        + f"total redshift range:\t{redshifts[0, 0]:.3f}, {redshifts[-1, 1]:.3f}"
+        f"total number of rotations:\t{nrot}\ntotal range of shell numbers:\t{shell_numbers[0]}, {shell_numbers[-1]}\n"
+        f"total redshift range:\t{redshifts[0, 0]:.3f}, {redshifts[-1, 1]:.3f}"
     )
     print(update_str)
 
@@ -372,117 +493,158 @@ def write_rotated_lightcone_chunks(
 
         # add metadata attrs to output file
         metadata = outfile.create_group("metadata")
-        metadata.attrs["lightcone"] = [basename]
-        metadata.attrs["angles"] = np.vstack((theta_rot, phi_rot)).T
+        metadata.attrs["lightcone"] = [basename if basename is not None else str(basedir)]
+        metadata.attrs["angles"] = np.vstack((theta_rot.to_value("degree"), phi_rot.to_value("degree"))).T
         metadata.attrs["nside_rotate"] = [rotate_nside]
         metadata.attrs["nside"] = [output_nside]
         metadata.attrs["redshift"] = redshifts
         metadata.attrs["shell_numbers"] = shell_numbers
 
-        # running total
-        integrated_map_stack = {str(map_quantity): np.zeros(out_npix, dtype=float) for map_quantity in map_names}
-
-        for chunk_nr in range(0, nrot):
-            arg_min, arg_max = int(chunk_num[chunk_nr]), int(chunk_num[chunk_nr + 1])
-
-            # running chunk total, reset once per rotation group
-            chunk_map_stack = {str(map_quantity): np.zeros(in_npix, dtype=float) for map_quantity in map_names}
-
-            # give update
-            print(f"chunk {chunk_nr + 1}/{nrot}, shells {arg_min + shell_numbers[0]}-{arg_max - 1 + shell_numbers[0]}")
-
-            # combine shells, rotate and then downsample
-            if save_chunks:
+        chunk_groups = []
+        if save_chunks:
+            for chunk_nr, (first, stop) in enumerate(chunks):
                 chunk_group = outfile.create_group(f"chunk_{chunk_nr}")
+                chunk_group.attrs["redshift_range"] = (redshifts[first, 0], redshifts[stop - 1, 1])
+                chunk_group.attrs["shell_numbers"] = shell_numbers[first:stop]
+                chunk_group.attrs["nside"] = [output_nside]
+                chunk_group.attrs["chunk_nr"] = [chunk_nr]
+                chunk_group.attrs["lightcone"] = [basename if basename is not None else str(basedir)]
+                chunk_group.attrs["chunk_rotation_angles"] = (theta_rot[chunk_nr], phi_rot[chunk_nr])
+                chunk_groups.append(chunk_group)
 
-                # add attrs to chunk group
-                for z_range_idx in range(arg_min, arg_max):
-                    zmin = redshifts[z_range_idx, 0]
-                    zmax = redshifts[z_range_idx, 1]
+        # sum chunks one map at a time and rotate each chunk after it is summed.
+        for map_quantity in map_names:
+            downsample_power = get_power(map_quantity)
+            integrated_map = np.zeros(out_npix, dtype=np.float64)
 
-                    chunk_group.attrs["redshift_range"] = (zmin, zmax)
-                    chunk_group.attrs["shell_numbers"] = np.arange(arg_min, arg_max) + shell_numbers[0]
+            for chunk_nr, (first, stop) in enumerate(chunks):
+                # give update
+                print(
+                    f"{map_quantity}: chunk {chunk_nr + 1}/{nrot}, shells {shell_numbers[first]}-"
+                    f"{shell_numbers[stop - 1]}",
+                    flush=True,
+                )
 
-                    metadata.attrs["nside_rotate"] = [rotate_nside]
-
-                    chunk_group.attrs["nside"] = [output_nside]
-                    chunk_group.attrs["chunk_nr"] = [chunk_nr]
-                    chunk_group.attrs["lightcone"] = [basename]
-                    chunk_group.attrs["chunk_rotation_angles"] = (theta_rot[chunk_nr], phi_rot[chunk_nr])
-
-            for shell_nr in range(arg_min, arg_max):
-                shell_nr += shell_numbers[0]  # account for non-zero starting shell
-                shell = shell_arr[shell_nr]  # access shell level data
-
-                for k, map_quantity in enumerate(map_names):
-                    # check map is available in shell
-                    if map_quantity not in shell.map_names:
-                        raise ValueError(f"{map_quantity} not found in shell\nAvailable maps: {shell.map_names}")
-                    downsample_power = get_power(map_quantity)
-                    map_unit = shell[map_quantity].units
-
+                # combine the chunk's shells
+                chunk_map = np.zeros(in_npix, dtype=np.float64)
+                for shell_nr in shell_numbers[first:stop]:
+                    # load data with correct units
                     if unit_conversion_func is None:
-                        data = shell[map_quantity][...].to_value(map_unit).astype(shell[map_quantity].dtype)
+                        data = np.asarray(shell_maps.read(shell_nr, map_quantity))
                     else:
-                        data = unit_conversion_func(shell[map_quantity][...].astype(shell[map_quantity].dtype))
-
+                        data = np.asarray(unit_conversion_func(shell_maps.read(shell_nr, map_quantity)))
+                    # check if output map needs to be downsampled again
                     if hp.npix2nside(len(data)) != rotate_nside:
                         print(f"\tdownsampling {map_quantity} from nside {hp.npix2nside(len(data))} -> {rotate_nside}")
-                        data = hp.ud_grade(data, nside_out=rotate_nside, power=downsample_power)
+                        data = hp.ud_grade(data.astype(np.float64), nside_out=rotate_nside, power=downsample_power)
 
-                    chunk_map_stack[map_quantity] += data
-
-            for map_quantity in map_names:
-                if chunk_nr == 0:
-                    map_rot = chunk_map_stack[map_quantity]
-                else:
+                    # add map to chunk total
+                    chunk_map += data
+                    del data
+                # rotate the chunk by its angles
+                if theta_rot[chunk_nr] != 0.0 or phi_rot[chunk_nr] != 0.0:
                     print(
-                        (
-                            f"\trotating chunk {chunk_nr}, map: {map_quantity}\n"
-                            f"\t\ttheta, phi: {theta_rot[chunk_nr]:.3f}, {phi_rot[chunk_nr]:.3f}"
-                        )
+                        f"\trotating chunk {chunk_nr}, map: {map_quantity}\n"
+                        f"\t\ttheta, phi: {theta_rot[chunk_nr]:.3f}, {phi_rot[chunk_nr]:.3f}",
+                        flush=True,
                     )
-                    # check for pixel weights
-                    if healpy_pixel_weights_available(nside=rotate_nside):
-                        map_rot, __ = rotate_map_fast(
-                            chunk_map_stack[map_quantity],
-                            theta_rot[chunk_nr],
-                            phi_rot[chunk_nr],
-                            nside=output_nside,
-                            ell_max=ell_max,
-                            map_rotator_object=None,
-                        )
-                    else:
-                        map_rot, __ = rotate_map(
-                            chunk_map_stack[map_quantity],
-                            theta_rot[chunk_nr],
-                            phi_rot[chunk_nr],
-                            ell_max=ell_max,
-                            map_rotator_object=None,
-                        )
 
-                if rotate_nside != output_nside:
-                    print(f"\tdownsampling {map_quantity} from nside {rotate_nside} -> {output_nside}")
-                    map_rot = hp.ud_grade(map_rot, nside_out=output_nside, power=get_power(map_quantity))
+                if healpy_pixel_weights_available(nside=rotate_nside):
+                    map_rot, __ = rotate_map_fast(
+                        chunk_map,
+                        theta_rot[chunk_nr],
+                        phi_rot[chunk_nr],
+                        nside=output_nside,
+                        ell_max=ell_max,
+                        map_rotator_object=None,
+                        map2alm_iter=map2alm_iter,
+                    )
+                else:
+                    map_rot, __ = rotate_map(
+                        chunk_map,
+                        theta_rot[chunk_nr],
+                        phi_rot[chunk_nr],
+                        ell_max=ell_max,
+                        map_rotator_object=None,
+                    )
+                del chunk_map
+                if hp.npix2nside(len(map_rot)) != output_nside:
+                    print(f"\tdownsampling {map_quantity} from nside {hp.npix2nside(len(map_rot))} -> {output_nside}")
+                    map_rot = hp.ud_grade(map_rot, nside_out=output_nside, power=downsample_power)
 
-                # make a final write to the output file:
+                # save rotated chunk
                 if save_chunks:
-                    print("\twriting lightcone chunk to file...")
-                    write_dataset(chunk_group, map_quantity, map_rot)
+                    print("\twriting lightcone chunk to file...", flush=True)
+                    write_dataset(chunk_groups[chunk_nr], map_quantity, map_rot)
 
-                integrated_map_stack[map_quantity] += map_rot
-                print(f"\tupdated running total: \t{np.sum(integrated_map_stack[map_quantity]):.4e}")
+                # add rotated map to integrated map
+                integrated_map += map_rot
+                del map_rot
+                print(f"\tupdated running total: \t{np.sum(integrated_map):.4e}", flush=True)
 
-        for map_quantity in map_names:
-            print(f"\nwriting dataset {map_quantity}")
-            write_dataset(
-                outfile,
-                map_quantity,
-                integrated_map_stack[map_quantity],
-                dset_dtype=integrated_map_stack[map_quantity].dtype,
-            )
-            print(f"{map_quantity} final total:\t{np.sum(integrated_map_stack[map_quantity]):.4e}")
-            del integrated_map_stack[map_quantity]
+            print(f"\nwriting dataset {map_quantity}", flush=True)
+            write_dataset(outfile, map_quantity, integrated_map)
+            print(f"{map_quantity} final total:\t{np.sum(integrated_map):.4e}")
+            del integrated_map
+
+
+def _normalise_attr(value):
+    """Convert an attribute value to a NumPy array with bytes decoded to str."""
+    arr = np.asarray(value)
+    if arr.dtype.kind == "S":  # use fixed-length bytes
+        arr = np.char.decode(arr, "utf-8")
+    elif arr.dtype.kind == "O":  # object arrays as variable-length strings
+        arr = np.vectorize(lambda x: x.decode("utf-8") if isinstance(x, bytes) else x, otypes=[object])(arr)
+    return arr
+
+
+def _attrs_equal(a, b):
+    """True if two attribute values are equal."""
+    a, b = _normalise_attr(a), _normalise_attr(b)
+    try:
+        return bool(np.array_equal(a, b))
+    except TypeError:
+        return bool(a.shape == b.shape and all(x == y for x, y in zip(a.ravel(), b.ravel())))
+
+
+def _files_of_map(
+    name, infiles, skip_missing_file, vary_per_file_attr_names=("Started", "NumberOfParticles", "zmax", "zmin")
+):
+    """
+    Returns the input files to sum a map over, as a list of (file number, filename).
+
+    This only includes files holding the desired maps that have: 1) an nside attribute, 2) the same shape
+    (number of pixels) and 3) the same attributes (name and value), except for attributes listed in
+    vary_per_file_attr_names.
+
+    Raises KeyError for a file without the map (unless skip_missing_file), and ValueError for a map of another shape or
+    with other attributes.
+
+    """
+    files, first = [], None
+    for file_nr, filename in infiles:
+        with h5py.File(filename, "r") as infile:
+            if name not in infile:
+                if skip_missing_file:
+                    print(f"\t{name} missing from {filename}, skipping it as instructed", flush=True)
+                    continue
+                raise KeyError(f"{name} not found in {filename}")
+            dataset = infile[name]
+            if "nside" not in dataset.attrs:  # do not trust a map with no nside attr
+                continue
+            if first is None:
+                first = (filename, dataset.shape, dict(dataset.attrs))
+            else:
+                if dataset.shape != first[1]:
+                    raise ValueError(f"{name} of {filename} has shape {dataset.shape}, not {first[1]} as in {first[0]}")
+                # maps summed must have the same nside, units ...
+                for key, value in dataset.attrs.items():
+                    if key in vary_per_file_attr_names:
+                        continue
+                    if key not in first[2] or not _attrs_equal(value, first[2][key]):
+                        raise ValueError(f"{name} of {filename}: attribute {key} differs from {first[0]}")
+        files.append((file_nr, filename))
+    return files
 
 
 def sum_maps(
@@ -492,11 +654,17 @@ def sum_maps(
     map_names,
     required_groups=("InternalCodeUnits", "Units", "Shell", "__xrayInfo"),
     skip_missing_file=False,
-    chunk_size=16_000_000,
+    chunk_size=None,
     progress=True,
+    hdf5_dset_kwargs=None,
 ):
     """
     Write a new .hdf5 file with the datasets being the sum total of the input files datasets.
+
+    The summed map keeps the attributes of the map in the first input file, its dtype and its HDF5 chunks (if it is
+    chunked), and the required groups of the first file are copied.
+    If chunk_size is None, add whole maps together, otherwise if in blocks of chunk_size pixels.
+
 
     :param  file_numbers:       index number of the input files to sum
     :type   file_numbers:       list
@@ -508,36 +676,22 @@ def sum_maps(
     :type   map_names:          list
     :param  required_groups:    required groups with essential attributes for lightcone_io maps
     :type   required_groups:    tuple
-    :param  skip_missing_file:  If True, skip missing files instead of raising an exception.
+    :param  skip_missing_file:  if True, skip missing files (and files without a map) instead of raising an exception
     :type   skip_missing_file:  bool
-    :param  chunk_size:         the number of pixels read and updated at once. The whole map is update at once if there
-                                are less pixels than the size of the chunk. The chunk size is automatically rounded to
-                                the number of pixels of the nearest whole number of HDF5 chunks.
+    :param  chunk_size:         the number of pixels summed at once, rounded up to the nearest whole number of HDF5
+                                chunks of the summed map. If None, each map is summed whole
     :type   chunk_size:         bool
     :param  progress:           If True, report the progress through each map and file
     :type   progress:           bool
+    :param  hdf5_dset_kwargs:   keyword arguments of h5py's create_dataset for the summed maps. If None, default to
+                                shuffle and gzip level 4. Give {} for no compression
+    :type   hdf5_dset_kwargs:   dict
     """
-
-    def _normalise_attr(value):
-        """Convert an attribute value to a NumPy array with bytes decoded to str."""
-        arr = np.asarray(value)
-        if arr.dtype.kind == "S":  # fixed-length bytes, e.g. b"abc"
-            arr = np.char.decode(arr, "utf-8")
-        elif arr.dtype.kind == "O":  # object arrays, e.g. variable-length strings
-            arr = np.vectorize(lambda x: x.decode("utf-8") if isinstance(x, bytes) else x, otypes=[object])(arr)
-        return arr
-
-    def _attrs_equal(a, b):
-        """True if two attribute values are equal."""
-        a, b = _normalise_attr(a), _normalise_attr(b)
-        try:
-            return bool(np.array_equal(a, b))
-        except TypeError:
-            return bool(a.shape == b.shape and all(x == y for x, y in zip(a.ravel(), b.ravel())))
-
-    chunk_size = int(chunk_size)
-    if chunk_size < 1:
-        raise ValueError(f"chunk_size must be at least 1, not {chunk_size}")
+    if chunk_size is not None:
+        chunk_size = int(chunk_size)
+        if chunk_size < 1:
+            raise ValueError(f"chunk_size must be at least 1, not {chunk_size}")
+    dset_kwargs = dict(MAP_DSET_KWARGS if hdf5_dset_kwargs is None else hdf5_dset_kwargs)
 
     # collect the input files, with their file numbers, and make sure they exist
     infiles = []
@@ -563,117 +717,97 @@ def sum_maps(
     for map_name in common_map_names:
         print(f"\t {map_name}")
 
-    # set up running totals to update as maps are read in
-    running_totals = {name: 0.0 for name in common_map_names}
-    started = time.perf_counter()
+    # the files of every map, checked before any summing
+    files_of = {name: _files_of_map(name, infiles, skip_missing_file) for name in common_map_names}
+
+    started = time.perf_counter()  # used to track progress and report time taken
 
     # create output files and iterate through input files
-    print(f"\nwriting output:\t{outfile}")
+    print(f"\nwriting output:\t{outfile}", flush=True)
 
     with h5py.File(outfile, "w") as out:
-        for file_idx, (file_nr, infile_name) in enumerate(infiles):
-            print(f"[{file_idx + 1}/{len(infiles)}] Opening input: {infile_name}")
-            file_started = time.perf_counter()
-            with h5py.File(infile_name, "r") as infile:
-                # if first file copy over static, required groups
-                if file_idx == 0:
-                    for group in required_groups:
-                        if group in infile:
-                            infile.copy(group, out)
+        # copy over the static, required groups of the first file
+        with h5py.File(infiles[0][1], "r") as infile:
+            for group in required_groups:
+                if group in infile:
+                    infile.copy(group, out)
 
-                # Loop over maps
-                for name in common_map_names:
-                    print("\tReading  %s for file %d" % (name, file_nr))
-                    if skip_missing_file and name not in infile:
-                        print(f"{name} missing from file, skipping as instructed.", flush=True)
-                        continue
-                    input_dataset = infile[name]
-                    if "nside" not in input_dataset.attrs:
-                        # do not sum map if it doesn't have nside as attribute
-                        continue
+        # iterate through each map
+        for map_idx, name in enumerate(common_map_names):
+            # collect all files with this map
+            files = files_of[name]
+            if not files:
+                print(f"[{map_idx + 1}/{len(common_map_names)}] {name}: in no input file, not summed", flush=True)
+                continue
 
-                    if name not in out:
-                        # for the first file, copy the map and its attributes
-                        infile.copy(name, out)
-                        output_dataset = out[name]
-                        first = True
-                    else:
-                        output_dataset = out[name]
-                        first = False
-                        if input_dataset.shape != output_dataset.shape:
-                            raise ValueError(
-                                f"{name} of {infile_name} has shape {input_dataset.shape}, not {output_dataset.shape}"
-                            )
+            print(f"[{map_idx + 1}/{len(common_map_names)}] Summing {name} over {len(files)} files", flush=True)
 
-                        # check maps being summed have matching attributes for nside and units
-                        for k, v in input_dataset.attrs.items():
-                            if k in ["Started", "NumberOfParticles", "zmax", "zmin"]:
-                                continue
+            # get the summed maps  shape, dtype, attributes and HDF5 chunks from the first file
+            with h5py.File(files[0][1], "r") as first:
+                template = first[name]
+                kwargs = dict(dset_kwargs)
+                if "chunks" not in kwargs:
+                    filtered = any(kwargs.get(key) for key in ("compression", "shuffle", "fletcher32", "scaleoffset"))
+                    kwargs["chunks"] = template.chunks or (True if filtered else None)
+                output_dataset = out.create_dataset(name, shape=template.shape, dtype=template.dtype, **kwargs)
+                for key, value in template.attrs.items():
+                    output_dataset.attrs[key] = value
 
-                            if k not in output_dataset.attrs or not _attrs_equal(v, output_dataset.attrs[k]):
-                                raise ValueError(f"{name} of {infile_name}: attribute {k} differs from the first file")
+            # sum the map block by block
+            # each block is whole HDF5 chunks of the summed map or the number of pixels of chunk_size is None
+            npix = output_dataset.shape[0]
+            step = npix if chunk_size is None else chunk_size
+            if output_dataset.chunks is not None:
+                chunk_rows = output_dataset.chunks[0]
+                step = -(-step // chunk_rows) * chunk_rows
+            step = max(min(step, npix), 1)
 
-                    # start reading pixels from the map
-                    npix = input_dataset.shape[0]
-                    step = chunk_size
+            # sums of floats in double precision, of whole numbers as 64 bit integers
+            sum_dtype = np.float64 if np.issubdtype(output_dataset.dtype, np.inexact) else np.int64
 
-                    if input_dataset.chunks is not None:
-                        chunk_rows = input_dataset.chunks[0]
-                        step = -(-step // chunk_rows) * chunk_rows
+            # one input block at a time, read into the same array
+            block = np.empty((step,) + output_dataset.shape[1:], dtype=output_dataset.dtype)
 
-                    step = min(step, npix)
+            map_started = time.perf_counter()  # to track time per map for progress report
+            map_total = 0.0  # track the maps running totals
+            next_report = 10  # how many iterations per progress update
+            reads_done = 0  # track number of times dataser is read
+            nr_reads = -(-npix // step) * len(files)
 
-                    # sum chunk by chunk
-                    output_map_total = 0.0
-                    map_started = time.perf_counter()
-                    next_report = 10  # percent of the map's pixels done at the next progress report
-                    for start in range(0, npix, step):
-                        end = min(start + step, npix)
-                        in_chunk = input_dataset[start:end]
-                        if first:
-                            out_chunk = in_chunk
-                        else:
-                            out_chunk = output_dataset[start:end] + in_chunk
-                            output_dataset[start:end] = out_chunk  # write over indexed values
+            # iterate through blocks
+            for start in range(0, npix, step):
+                end = min(start + step, npix)
+                total = np.zeros((end - start,) + output_dataset.shape[1:], dtype=sum_dtype)
+                part = block[: end - start]
 
-                        running_totals[name] += float(np.sum(in_chunk, dtype=np.float64))
-                        output_map_total += float(np.sum(out_chunk, dtype=np.float64))
-                        # progress through a map read in more than one chunk, every tenth of its pixels
-                        done = 100 * end / npix
-                        if progress and step < npix and done >= next_report:
-                            elapsed = time.perf_counter() - map_started
-                            print(
-                                f"\t\t{name}: {done:5.1f} % of {npix:,} pixels, {elapsed:.1f} s, "
-                                f"about {elapsed * (npix - end) / end:.1f} s left",
-                                flush=True,
-                            )
-                            next_report = 10 * (int(done) // 10 + 1)
-                    share = output_map_total / running_totals[name] * 100 if running_totals[name] else float("nan")
-                    print(
-                        (
-                            f"Updated Map: {name}\n\tstored map total: {output_map_total:.3e}\n\trunning total: "
-                            f"{running_totals[name]:.3e}\n\t{share:.3f} %"
+                # iterate through files with the map
+                for _, filename in files:
+                    with h5py.File(filename, "r") as infile:
+                        infile[name].read_direct(part, np.s_[start:end])
+                    total += part
+                    reads_done += 1
+
+                    # give progress update
+                    done = 100 * reads_done / nr_reads  # progress through the map
+                    if progress and done >= next_report:
+                        elapsed = time.perf_counter() - map_started
+                        print(
+                            f"\t\t{name}: {done:5.1f} % ({reads_done}/{nr_reads} reads of {len(files)} files), "
+                            f"{elapsed:.1f} s, about {elapsed * (nr_reads - reads_done) / reads_done:.1f} s left",
+                            flush=True,
                         )
-                    )
 
-            print("\nFinished file %d\n" % file_nr)
+                        next_report = 10 * (int(done) // 10 + 1)  # update when next report will be given
 
-            # show the progress through the files: the time so far, and the time left if the other files take as long as
-            # the ones added so far. The first file's maps are only copied, much faster, so it doesn't count
-            if progress:
-                now = time.perf_counter()
-                if file_idx == 0:
-                    added_started = now
-                files_left = len(infiles) - (file_idx + 1)
-                left = (
-                    f"about {(now - added_started) / file_idx * files_left:.1f} s left for the other {files_left}"
-                    if file_idx > 0
-                    else f"the time left for the other {files_left} is estimated from the next file"
-                )
-                print(
-                    f"[{file_idx + 1}/{len(infiles)}] files summed in {now - started:.1f} s (this file "
-                    f"{now - file_started:.1f} s), {left}\n",
-                    flush=True,
-                )
+                # add to output map
+                output_dataset[start:end] = total.astype(output_dataset.dtype, copy=False)
+                map_total += float(np.sum(total, dtype=np.float64))
+                del total, part
+            del block
 
+            print(
+                f"Summed map: {name}\n\ttotal: {map_total:.3e}\n\t{len(files)} files in "
+                f"{time.perf_counter() - map_started:.1f} s ({time.perf_counter() - started:.1f} s so far)",
+                flush=True,
+            )
     return None

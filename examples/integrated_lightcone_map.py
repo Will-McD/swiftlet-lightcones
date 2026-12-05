@@ -10,7 +10,7 @@ import numpy as np
 from pathlib import Path
 import hdfstream
 from swiftlet.healpix_map_utils import write_rotated_lightcone_chunks
-
+from swiftlet.flamingo_lightcones import flamingo_shell_redshift_file
 
 # rotation angles (in radians) for the (1000 Mpc)^3 flamingo simulations,
 # as given by https://dataweb.cosma.dur.ac.uk:8443/flamingo/lightcones/integrated_lightcones.html
@@ -156,8 +156,8 @@ if __name__ == "__main__":
     directory_path.mkdir(parents=True, exist_ok=True)
 
     # map nside to read in and output
-    input_nside = 4096
-    output_nside = 1024  # requires downsampling
+    input_nside = 4096  # the nside of the maps read (the function reads it from the maps themselves)
+    output_nside = 1024  # the output map requires downsampling
 
     # lightcone number to use
     lightcone_nr = 0
@@ -193,10 +193,9 @@ if __name__ == "__main__":
         phi_arr_deg=longitudes,  # rotate shells by these latitudes and longitudes
         output_filename=output_filename,  # write file to this location
         output_nside=output_nside,
-        input_nside=input_nside,  # nside to store and rotate maps at
         shell_range=(1, 5),  # sum shells in this range
         ell_max=ell_max,  # smallest angular scale to consider when rotating the map, if None, then it is ignored.
         save_chunks=True,  # store the individual redshift chunks in the output file.
-        rotate_nside=output_nside,  # forces the map to be downsampled before rotating, further speed up for example
+        rotate_nside=output_nside,  # forces the map to be downsampled before rotating
         hdf5_dset_kwargs=None,  # no additional compression parameters set for output.
     )

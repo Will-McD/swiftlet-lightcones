@@ -122,7 +122,7 @@ output lists) to a temporary directory for each test session and these helpers i
 
    * - ``read_counter.py``: ``ReadCounter``
      - records every HDF5 file opened for reading and every dataset read on disk, by any method
-       (h5py's reads, and SWIFTLET's one read of many slices, ``hdf5stream_reader.read_slices``), as the rows read
+       (h5py's reads, and SWIFTLET's one call of ``hdf5stream_reader.read_slices`` for many slices), as the rows read
        along each dataset's first axis. ``rows()``, ``totals()`` and ``format_table()`` report the opens, requests,
        rows read, distinct rows and rows read again, per (file, dataset) or in total. ``ReadCounter.particle_datasets``
        and ``ReadCounter.cell_datasets`` select the particle data or the cell metadata.

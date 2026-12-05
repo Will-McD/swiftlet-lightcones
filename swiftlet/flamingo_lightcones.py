@@ -12,6 +12,23 @@ __all__ = []
 SHELL_REDSHIFT_BOXES = {"L1000": "L1", "L2800": "L2p8"}
 
 
+def _flamingo_alias_labels(path):
+    """
+    Returns the box size and resolution labels of the FLAMINGO box names of the hdfstream server found as parts of a
+    path.
+
+    :param  path:   path to the simulation data, e.g. "FLAMINGO/L1_m9/L1_m9/healpix_maps/nside_4096"
+    :type   path:   str
+    """
+    from .simulation_suites import get_suite  # here: simulation_suites is a larger module this one doesn't need
+
+    try:
+        aliases = dict((alias, label) for label, alias in get_suite("flamingo").box_res_aliases)
+    except ValueError:  # no flamingo suite
+        return set()
+    return {aliases[part] for part in str(path).split("/") if part in aliases}
+
+
 def flamingo_shell_redshift_file(box, download=True):
     """
     Returns the absolute path to the FLAMINGO shell redshifts .txt file for the 1000 Mpc ("L1") or
@@ -97,13 +114,30 @@ def flamingo_shell_redshift_box(path):
     Returns the FLAMINGO redshift shell file that corresponds to a simulations, found using a path to the lightcone
     data.
 
-    Raises ValueError if the path has no FLAMINGO box size and resolution label, or one of a box size without a shell
-    redshift file.
+    The box is found from the box size and resolution label in the path (e.g. "L1000N1800"), or the name of the box on
+    the hdfstream server (e.g. "L1_m9", the flamingo suite's box_res_aliases).
+
+    Raises ValueError if the path has no FLAMINGO box size and resolution label or name, or one of a box size without a
+    shell redshift file.
+
 
     :param  path:   path to the simulation data, e.g. "/cosma8/data/dp004/flamingo/Runs/L1000N1800/HYDRO_FIDUCIAL/..."
+                    or "FLAMINGO/L1_m9/L1_m9/healpix_maps/nside_4096"
     :type   path:   str
     """
-    label = flamingo_box_resolution(path)
+    aliases = _flamingo_alias_labels(path)
+    if len(aliases) == 1:
+        try:
+            label = flamingo_box_resolution(path)
+        except ValueError:  # the box only named by its alias
+            label = aliases.pop()
+        else:
+            if label != aliases.pop():
+                raise ValueError(f"{path!r} names two different FLAMINGO boxes")
+    elif len(aliases) > 1:
+        raise ValueError(f"{path!r} names more than one FLAMINGO box: {sorted(aliases)}")
+    else:
+        label = flamingo_box_resolution(path)
     box = SHELL_REDSHIFT_BOXES.get(label.split("N")[0])
     if box is None:
         raise ValueError(
