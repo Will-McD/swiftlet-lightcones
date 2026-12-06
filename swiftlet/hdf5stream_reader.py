@@ -197,24 +197,27 @@ def _read_slice_by_slice(dataset, starts, lengths, dtype=None, cap=None):
     return values
 
 
-def read_slices(dataset, starts, lengths, dtype=None, cap=None):
+def read_slices(dataset, starts, lengths, dtype=None, cap=None, read_block_bytes=64 * 2**20):
     """
     Returns the rows [start, start + length) of a dataset for each slice given, joined in order along the first axis.
 
     Each chunk holds a run of slices with no whole unused hdf5 chunks between them or slice by slice if it isn't
     chunked. Slices with no assigned rows are skipped.
 
-    :param  dataset:    the dataset to read, along its first axis: an h5py.Dataset or a remote dataset
-    :type   dataset:    h5py.Dataset
-    :param  starts:     first row of each slice, in ascending order
-    :type   starts:     numpy.ndarray
-    :param  lengths:    number of rows of each slice
-    :type   lengths:    numpy.ndarray
-    :param  dtype:      dtype of the array returned. If None, the dataset's
-    :type   dtype:      numpy.dtype
-    :param  cap:        held for the request, so at most its number of requests are in flight across MPI ranks. If
-                        None, no cap
-    :type   cap:        RequestCap
+    :param  dataset:            the dataset to read, along its first axis: an h5py.Dataset or a remote dataset
+    :type   dataset:            h5py.Dataset
+    :param  starts:             first row of each slice, in ascending order
+    :type   starts:             numpy.ndarray
+    :param  lengths:            number of rows of each slice
+    :type   lengths:            numpy.ndarray
+    :param  dtype:              dtype of the array returned. If None, the dataset's
+    :type   dtype:              numpy.dtype
+    :param  cap:                held for the request, so at most its number of requests are in flight across MPI ranks.
+                                If None, no cap
+    :type   cap:                RequestCap
+    :param  read_block_bytes:   the most bytes read at once from a chunked dataset on disk when several slices are
+                                read together
+    :type   read_block_bytes:   int or float
     """
     starts, lengths = check_slices(starts, lengths)
     dtype = np.dtype(dtype or dataset.dtype)
@@ -231,7 +234,7 @@ def read_slices(dataset, starts, lengths, dtype=None, cap=None):
             else:
                 values[...] = dataset.request_slices(slices)
         else:  # on disk: one read of the union of the slices
-            _read_on_disk(dataset, starts, lengths, values)
+            _read_on_disk(dataset, starts, lengths, values, read_block_bytes)
 
     return values
 
@@ -273,7 +276,7 @@ def _dset_chunk_blocks(starts, ends, chunk_rows, block_chunks):
     return block_first.astype(np.int64), block_stop.astype(np.int64)
 
 
-def _read_on_disk(dataset, starts, lengths, values):
+def _read_on_disk(dataset, starts, lengths, values, read_block_bytes=64 * 2**20):
     """
     Read slices of a h5py dataset joined in order along the first axis.
 
@@ -283,14 +286,17 @@ def _read_on_disk(dataset, starts, lengths, values):
     alone in its block is read straight into values. A dataset that isn't chunked is read slice by slice, straight into
     values.
 
-    :param  dataset:    the dataset to read, along its first axis
-    :type   dataset:    h5py.Dataset
-    :param  starts:     first row of each slice, in ascending order, not overlapping, with lengths of at least 1
-    :type   starts:     numpy.ndarray
-    :param  lengths:    number of rows of each slice
-    :type   lengths:    numpy.ndarray
-    :param  values:     the array to read into, of sum(lengths) rows
-    :type   values:     numpy.ndarray
+    :param  dataset:            the dataset to read, along its first axis
+    :type   dataset:            h5py.Dataset
+    :param  starts:             first row of each slice, in ascending order, not overlapping, with lengths of at least 1
+    :type   starts:             numpy.ndarray
+    :param  lengths:            number of rows of each slice
+    :type   lengths:            numpy.ndarray
+    :param  values:             the array to read into, of sum(lengths) rows
+    :type   values:             numpy.ndarray
+    :param  read_block_bytes:   the most bytes read at once from a chunked dataset on disk when several slices are
+                                read together
+    :type   read_block_bytes:   int or float
     """
     ends = starts + lengths
     out = np.cumsum(lengths) - lengths  # where each slice goes in values
@@ -303,9 +309,6 @@ def _read_on_disk(dataset, starts, lengths, values):
 
     chunk_rows = int(dataset.chunks[0])
     row_bytes = values.dtype.itemsize * int(np.prod(values.shape[1:], dtype=np.int64))
-
-    # the most bytes read at once from a chunked dataset on disk when several slices are read together
-    read_block_bytes = 64 * 2**20
 
     block_chunks = max(read_block_bytes // max(row_bytes * chunk_rows, 1), 1)
 
