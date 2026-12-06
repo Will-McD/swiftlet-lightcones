@@ -89,6 +89,12 @@ The following table summarises the test files and what they check.
      -  The SOAP readers of :mod:`swiftlet.soap_reader` give the same rows and units whether reading in chunks or
         selecting rows by a property, and correctly drop the expansion factor.
 
+   * -  ``test_read_slices_on_disk.py``
+     -  ``read_slices`` of a dataset on disk gives the same rows as cutting them from the whole array, for contiguous,
+        chunked and compressed datasets, any slices (adjacent, far apart, one row each, longer than a block) and dtype
+        conversion. A chunked dataset is read in blocks of whole HDF5 chunks, reading each chunk holding a slice once.
+        ``place_halos_in_shell`` rounds up to whole HDF5 chunks.
+
    * -  ``test_repeat_check.py``
      -  :func:`swiftlet.repeat_check.find_close_cell_repeats`, nothing is reported for unchanged tiles (every lock,
         all-sky and a beam) or within a ``"cube"`` layer; every close repeat of a particle on the fake lattice is in a
@@ -115,6 +121,21 @@ The following table summarises the test files and what they check.
      -  The square beam, :class:`swiftlet.snapshot_lightcone.SnapshotSquareBeam`, is exactly the part of the all-sky
         lightcone inside its square pyramid (for beams on and off the box axes, every lock), holds the circular beam
         inside it and repeat all tests for the circular beam.
+
+   * -  ``test_sum_maps.py``
+     -  Each summed map is the sum of the input maps whatever the block size, keeping the first file's attributes,
+        HDF5 chunks and dtype. Each block of a summed map is written once and never read back in, every input pixel is
+        only read once. Missing files and maps are refused or skipped, whilst maps of different shapes
+        or attributes are refused before any output is written. ``hdf5_dset_kwargs`` sets the compression of the output
+        file. The progress through each map is reported.
+
+   * -  ``test_rotated_lightcone_chunks.py``
+     -  ``write_rotated_lightcone_chunks`` on fake lightcone_io shells, given by basedir and basename or by a formatted
+        path to each shell's file (``{file_nr}`` or ``{shell_nr}``). Chunks are runs of neighbouring shells with the
+        same pair of angles, the maps' nside is read from the maps and each chunk, the first included, is summed and
+        rotated as healpy does.  ``hdf5_dset_kwargs`` sets the compression of output maps, ``save_chunks`` writes each
+        chunk with its own redshift range and shells, ``unit_conversion_func`` is applied correctly. Missing maps are
+        refused before anything is written.
 
 .. note::
     All contributions to SWIFTLET need to pass the whole automated ``pytest`` suite (see :doc:`developers`).

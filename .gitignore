@@ -29,9 +29,6 @@ example_outputs/
 /data/
 tests/snapshot_lightcone_test.py
 tests/snapshot_tracer_particle.py
-tests/test_read_slices_on_disk.py
-tests/test_rotated_lightcone_maps.py
-tests/test_sum_maps.py
 extra_swift_lightcones/
 examples/large_examples/
 examples/talk_examples/
