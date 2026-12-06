@@ -5,7 +5,9 @@ Developers
 Guidelines
 ----------
 
-Contributions are encouraged and always welcome.
+Contributions in any form are encouraged and always welcome. This can be anything from raising issues, giving feedback
+on the documentation, adding features or identifying changes to make in the code.
+
 If you would like to contribute please read the
 `contribution guidelines <https://github.com/Will-McD/swiftlet-lightcones/blob/main/CONTRIBUTING.md>`_ first and feel
 free to use the additional developers tools summarised below.
@@ -16,8 +18,10 @@ In short, a contribution must:
 *   have Sphinx/reStructuredText docstrings that pass the style checks, and be formatted with ``ruff format`` and pass
     ``ruff check`` (see `Style check`_)
 *   be documented, both as docstrings and in ``docs/``
-*   declare the use of AI-assisted development, and be submitted, reviewed and understood by a human
+*   where applicable, declare the use of AI-assisted development (the *Declaring AI assistance* section of the contribution guidelines), and be submitted, reviewed and understood by a human
 
+AI coding agents, and those using them, should also follow the
+`AGENTS.md <https://github.com/Will-McD/swiftlet-lightcones/blob/main/AGENTS.md>`_ instructions for AI agents.
 
 Set up and maintenance
 -----------------------
@@ -37,13 +41,13 @@ Below is a list of tools (found in the ``tools/`` directory) used for setting up
        :envvar:`SWIFTLET_MAX_THREADS` in its activate script (see :doc:`../installation` and
        :doc:`../user_guide/environment_variables`)
 
-   * - ``tools/make_installed_orientation_tables.py``
-     - Python script to generate all default orientation tables (installed with SWIFTLET) and write them to their
-       respective YAML files. This script can be edited to build and write new default tables.
-
    * - ``.pre-commit-config.yaml``
      - the style checks (ruff, codespell, flake8 and pydoclint) and docs build of the repository's GitHub
        workflows, run as pre-commit hooks when committing and pushing (see `Style check`_)
+
+   * - ``tools/make_installed_orientation_tables.py``
+     - Python script to generate all default orientation tables (installed with SWIFTLET) and write them to their
+       respective YAML files. This script can be edited to build and write new default tables.
 
    * - ``tools/check_docstring_summaries.py``
      - checks the docstring conventions the other checks have no rules for: the summary line and the ``:type:`` lines.
@@ -102,6 +106,21 @@ read small fake FLAMINGO and COLIBRE simulations (``docs/fake_simulations.py``),
 ``hdfstream.open`` reads the same files in place of the hdfstream server (``docs/conftest.py``). The fake simulations
 hold particles and haloes at random positions.
 Note that this checks to see if the code blocks run and doesn't care about the correctness of their results.
+
+Test coverage
+^^^^^^^^^^^^^
+
+The test coverage (which lines of ``swiftlet/`` the tests run) is measured with ``pytest-cov``, part of the ``test``
+extra, including the code run by the MPI tests in their ``mpiexec`` processes (``[tool.coverage.run]`` in
+``pyproject.toml``). On every pull request the GitHub workflow uploads it to `Codecov <https://about.codecov.io>`_,
+which comments on the coverage of the pull request (``codecov.yml``). These codecov checks are purely
+informational: they never block a merge, but new code should be run by the tests. To see it locally:
+
+.. code-block:: bash
+
+   python -m pytest --cov=swiftlet tests/                      # the coverage of each module, and the lines not run
+   python -m pytest --cov=swiftlet tests/test_sum_maps.py      # of one test file
+   python -m pytest --cov=swiftlet --cov-report=html tests/    # line by line, in htmlcov/index.html
 
 
 Testing how snapshots are read

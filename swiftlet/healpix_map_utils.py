@@ -608,7 +608,10 @@ def _attrs_equal(a, b):
 
 
 def _files_of_map(
-    name, infiles, skip_missing_file, vary_per_file_attr_names=("Started", "NumberOfParticles", "zmax", "zmin")
+    name,
+    infiles,
+    skip_missing_file,
+    vary_per_file_attr_names=("Started", "NumberOfParticles", "zmax", "zmin", "EmptySelection"),
 ):
     """
     Returns the input files to sum a map over, as a list of (file number, filename).

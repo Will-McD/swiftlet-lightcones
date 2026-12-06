@@ -1,0 +1,29 @@
+# Codecov: the test coverage uploaded by .github/workflows/build_and_test.yml (see docs/tests/developers.rst)
+coverage:
+  status:
+    # informational: the checks report the coverage on pull requests, but never fail them
+    project:
+      default:
+        target: auto      # the coverage of main
+        threshold: 1%     # allowed drop
+        informational: true
+    patch:
+      default:
+        target: 80%       # of the lines a pull request adds or changes
+        informational: true
+
+# the job with MPI and the job without cover different code: each upload is a flag, and a flag not uploaded by a
+# commit keeps its last coverage
+flag_management:
+  default_rules:
+    carryforward: true
+
+comment:
+  layout: "condensed_header, diff, flags, files"
+  require_changes: false
+
+ignore:
+  - "tests"
+  - "docs"
+  - "examples"
+  - "tools"

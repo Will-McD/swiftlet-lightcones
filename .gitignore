@@ -14,6 +14,13 @@ __pycache__/
 # Editor backups
 *~
 
+# test coverage data and reports (pytest --cov)
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+
 # Run logs and example outputs
 logs/
 example_outputs/

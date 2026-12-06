@@ -5,6 +5,7 @@
 [![Version](https://img.shields.io/github/v/release/Will-McD/swiftlet-lightcones?include_prereleases&sort=semver&label=version)](https://github.com/Will-McD/swiftlet-lightcones/releases)
 [![Python](https://img.shields.io/badge/python-3.10--3.14-blue)](https://github.com/Will-McD/swiftlet-lightcones/blob/main/.github/workflows/build_and_test.yml)
 [![License](https://img.shields.io/github/license/Will-McD/swiftlet-lightcones)](https://github.com/Will-McD/swiftlet-lightcones/blob/main/LICENSE)
+[![codecov](https://codecov.io/github/Will-McD/swiftlet-lightcones/graph/badge.svg?token=9BHV4KKQMN)](https://codecov.io/github/Will-McD/swiftlet-lightcones)
 
 SWIFTLET builds custom lightcones from the snapshots and SOAP halo catalogues of [SWIFT](https://swift.strw.leidenuniv.nl/docs/index.html) cosmological simulations.
 

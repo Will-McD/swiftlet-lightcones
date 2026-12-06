@@ -5,6 +5,8 @@
 # This workflow only stops on the errors that mean the code can't run
 # (syntax errors and undefined names), then installs SWIFTLET and runs the tests.
 #
+# The test coverage of the Python 3.12 run and of the job without MPI is uploaded to Codecov (codecov.yml):
+# a failed upload never fails the workflow.
 
 name: Build and test
 
@@ -67,8 +69,22 @@ jobs:
         # the MPI tests run on 3 ranks. Git test runner has 2 cores. Let Open MPI place more processes than cores
         OMPI_MCA_rmaps_base_oversubscribe: "1"                    # Open MPI 4
         PRTE_MCA_rmaps_default_mapping_policy: ":oversubscribe"   # Open MPI 5 (PRRTE)
+      # coverage of one Python version is enough: the others run the same code
       run: |
-        pytest -v --run-slow tests/
+        pytest -v --run-slow ${{ matrix.python-version == '3.12' && '--cov=swiftlet --cov-report=' || '' }} tests/
+
+    - name: Test the code blocks of the documentation
+      run: |
+        pytest -v ${{ matrix.python-version == '3.12' && '--cov=swiftlet --cov-append --cov-report=xml' || '' }} docs/
+
+    - name: Upload the test coverage to Codecov
+      if: matrix.python-version == '3.12'
+      uses: codecov/codecov-action@v5
+      with:
+        files: coverage.xml
+        flags: mpi
+        token: ${{ secrets.CODECOV_TOKEN }}
+        fail_ci_if_error: false
 
     - name: Test the code blocks of the documentation
       run: |
@@ -98,8 +114,16 @@ jobs:
 
     - name: Test with pytest (the MPI tests are skipped)
       run: |
-        pytest -v tests/
+        pytest -v --cov=swiftlet --cov-report= tests/
 
     - name: Test the code blocks of the documentation (the MPI blocks are skipped)
       run: |
-        pytest -v docs/
+        pytest -v --cov=swiftlet --cov-append --cov-report=xml docs/
+
+    - name: Upload the test coverage to Codecov
+      uses: codecov/codecov-action@v5
+      with:
+        files: coverage.xml
+        flags: no-mpi
+        token: ${{ secrets.CODECOV_TOKEN }}
+        fail_ci_if_error: false
