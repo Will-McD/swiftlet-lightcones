@@ -76,7 +76,8 @@ SOAP catalogues are not sorted by :term:`cell`, so, unlike the particles of a sn
 tested. Each catalogue is read once, and its haloes placed in every tile of its snapshot.
 
 *   ``soap_chunk_size`` sets the number of rows read at a time, to limit the memory used. If ``None``, each catalogue is
-    read whole (in serial) or in one chunk per MPI rank.
+    read whole (in serial) or in one chunk per MPI rank. For a catalogue stored locally on disk, the rows of each chunk
+    are rounded up to a whole number of HDF5 chunks, so no compressed chunk is decompressed twice.
 *   The :term:`gather step`, :meth:`SnapshotLightcone.gather_halo_catalogues`, finds the catalogues and tiles to read without
     reading any halo, from the cell :term:`metadata` of one snapshot only (the box and cell grid are the same in every
     snapshot) and keeps what it found in a :class:`HaloShellRead`.

@@ -5,6 +5,7 @@ import warnings
 from collections.abc import Iterator
 import numpy as np
 import unyt
+import math
 import unyt.dimensions as dim
 from .hdf5stream_reader import open_file, read_slices
 from .snapshot_units import drop_a_from_comoving_property
@@ -15,6 +16,7 @@ __all__ = [
     "read_soap_selected_rows",
     "select_soap_rows",
     "soap_catalogue_length",
+    "soap_catalogue_layout",
 ]
 
 # The units of SOAP properties, soap_unit_registry and soap_units_from_attributes, are adapted from virgo.formats.swift
@@ -181,6 +183,50 @@ def soap_catalogue_length(filename, property_name="InputHalos/HaloCatalogueIndex
         return infile[property_name].shape[0]
 
 
+def soap_catalogue_layout(filename, property_names, remote=None):
+    """
+    Returns a tuple (number of rows of a SOAP catalogue, rows of the smallest whole HDF5 chunk of the given properties).
+
+    :param  filename:       filename of SOAP catalogue
+    :type   filename:       str
+    :param  property_names: the properties read together, the first of which gives the number of rows
+    :type   property_names: list
+    :param  remote:         the remote directory the catalogue is in. If None, on disk
+    :type   remote:         hdfstream.RemoteDirectory
+    """
+    with open_file(filename, remote) as infile:
+        datasets = [infile[name] for name in property_names]
+        return datasets[0].shape[0], _whole_chunks(1, datasets)
+
+
+def _whole_chunks(expected_chunk_size, datasets):
+    """
+    Round the expected_chunk_size up to a whole number of HDF5 chunks of a dataset.
+
+    HDF5 only decompresses a chunk whole at at time. Reading a slice ending inside a chunk leaves the rest of it to be
+    decompressed again by the next read, unless HDF5's chunk cache still holds it. Datasets that aren't chunked
+    (e.g. remote ones, or stored in one piece) are be excluded from this.
+
+    Returns the number of rows as a multiple of the least common multiple of the hdf5 datasets' chunk sizes. If the
+    least common multiple is more than 8 times the size of the largest chunk then use the largest hdf5 chunk size.
+
+    :param  expected_chunk_size:    number of rows to read at a time
+    :type   expected_chunk_size:    int
+    :param  datasets:               the datasets read together
+    :type   datasets:               list of h5py.Dataset
+    """
+    chunk_rows = [int(chunks[0]) for chunks in (getattr(dataset, "chunks", None) for dataset in datasets) if chunks]
+    # if no chunks for hdf5 dset then use the expected_chunk_size
+    if not chunk_rows:
+        return expected_chunk_size
+    # round up to match the size of the nearest whole number chunks
+    step = math.lcm(*chunk_rows)  # get least common multiple across all datasaets chunk sizes
+    # if common multiple is too large, use the largest chunk size
+    if step > 8 * max(chunk_rows):
+        step = max(chunk_rows)
+    return -(-expected_chunk_size // step) * step  # rounded up
+
+
 def _rows(dataset, start, stop, cap=None):
     """Returns rows [start, stop) of a dataset, with one read (see hdf5stream_reader.read_slices)."""
     return read_slices(dataset, [int(start)], [max(int(stop) - int(start), 0)], cap=cap)
@@ -226,7 +272,7 @@ def read_soap_in_chunks(filename, property_names, chunk_size, remote=None) -> It
     :type   filename:       str
     :param  property_names: names of the datasets to read, e.g. "InputHalos/HaloCentre"
     :type   property_names: list of str
-    :param  chunk_size:     number of rows read at a time
+    :param  chunk_size:     number of rows read at a time, rounded up to whole HDF5 chunks of the properties
     :type   chunk_size:     int
     :param  remote:         the remote directory the catalogue is in. If None, on disk
     :type   remote:         hdfstream.RemoteDirectory
@@ -239,6 +285,10 @@ def read_soap_in_chunks(filename, property_names, chunk_size, remote=None) -> It
         raise ValueError(f"chunk_size must be at least 1, not {chunk_size}")
     with open_file(filename, remote) as infile:
         registry, datasets, units, nr_rows = _soap_datasets(infile, property_names)
+
+        # update chunk size to be a hwol number of hdf5 chunks where possible
+        chunk_size = _whole_chunks(chunk_size, datasets.values())
+
         for start in range(0, nr_rows, chunk_size):
             stop = min(start + chunk_size, nr_rows)
             yield (
@@ -260,11 +310,26 @@ def _read_rows(dataset, rows, batch_size):
     :type   dataset:    h5py.Dataset
     :param  rows:       sorted, unique row indices
     :type   rows:       numpy.ndarray
-    :param  batch_size: number of rows read at a time
+    :param  batch_size: number of rows read at a time. If the catalogue is stored on disk it is rounded to the size of
+                        the nearest whole number of chunks in the hdf5 dataset
     :type   batch_size: int
     """
     if len(rows) == 0:
         return np.zeros((0,) + dataset.shape[1:], dtype=dataset.dtype)
+
+    if rows[0] < 0 or rows[-1] >= dataset.shape[0]:
+        raise IndexError(f"rows {rows[0]} to {rows[-1]} are not all in the dataset's {dataset.shape[0]} rows")
+
+    if not hasattr(dataset, "request_slices"):  # stored on disk, only remote data requests have attr['request_slices']
+        batch_size = _whole_chunks(batch_size, [dataset])
+        parts = []
+        # where the rows of each block of batch_size rows of the dataset start and end in rows
+        edges = np.searchsorted(rows, np.arange(0, dataset.shape[0] + batch_size, batch_size))
+        for lo, hi in zip(edges[:-1], edges[1:]):
+            if lo < hi:
+                first, last = int(rows[lo]), int(rows[hi - 1])
+                parts.append(dataset[first : last + 1][rows[lo:hi] - first])
+        return np.concatenate(parts)
 
     parts = []
     for first in range(0, len(rows), batch_size):
@@ -276,9 +341,9 @@ def _read_rows(dataset, rows, batch_size):
     return np.concatenate(parts)
 
 
-def read_soap_selected_rows(filename, property_names, rows, batch_size=100000, remote=None):
+def read_soap_selected_rows(filename, property_names, rows, batch_size=800000, remote=None):
     """
-    Read only the given rows of properties of a SOAP catalogue, in batches of `batch_size` rows.
+    Read the properties of haloes in the given rows of the SOAP catalogue, in batches of `batch_size` rows at a time.
 
     Returns {name: unyt.unyt_array of the rows}, in the order of rows.
 
@@ -288,12 +353,18 @@ def read_soap_selected_rows(filename, property_names, rows, batch_size=100000, r
     :type   property_names: list of str
     :param  rows:           sorted, unique row indices
     :type   rows:           numpy.ndarray
-    :param  batch_size:     number of rows read at a time
+    :param  batch_size:     number of rows read at a time. If the catalogue is stored on disk it is rounded to the size
+                            of the nearest whole number of chunks in the hdf5 dataset
     :type   batch_size:     int
     :param  remote:         the remote directory the catalogue is in. If None, on disk
     :type   remote:         hdfstream.RemoteDirectory
     """
     rows = np.asarray(rows, dtype=np.int64)
+
+    # sanity check batch sizes
+    batch_size = int(batch_size)
+    if batch_size < 1:
+        raise ValueError(f"batch_size must be at least 1, not {batch_size}")
 
     if np.any(np.diff(rows) <= 0):
         raise ValueError("rows must be sorted and unique")
@@ -308,7 +379,7 @@ def read_soap_selected_rows(filename, property_names, rows, batch_size=100000, r
 
 def select_soap_rows(filename, select_name, select, property_names, chunk_size=2**22, units=None, remote=None):
     """
-    Read the rows of a SOAP catalogue selected by one of its properties.
+    Read the rows of a SOAP catalogue selected by one or more of its properties.
 
     Read the data from select_name in chunks, identify the rows to keep via a given `select` criteria and then read the
     other properties only for the rows kept. The whole catalogue is never read or held in memory.
@@ -317,14 +388,19 @@ def select_soap_rows(filename, select_name, select, property_names, chunk_size=2
 
     :param  filename:       path of the SOAP catalogue
     :type   filename:       str
-    :param  select_name:    property to select the rows with, e.g. "SO/200_crit/TotalMass"
-    :type   select_name:    str
-    :param  select:         callable function for indexing select_name (unyt.unyt_array, comoving, see comoving)
-                            that returns True for the rows to keep, e.g. lambda m: m.to_value("Msun") > 1e14
+    :param  select_name:    property to select the rows with (e.g. "SO/200_crit/TotalMass") or a list of properties,
+                            (e.g. ["InputHalos/IsCentral", "SO/200_crit/TotalMass","SO/500_crit/SORadius"]),
+    :type   select_name:    str or list of str
+    :param  select:         callable function returning True for the rows to keep. Given one name, it is called with
+                            that property's values, e.g. lambda m: m.to_value("Msun") > 1e14.
+                            Given a list, it is called with {name: values},
+                            e.g. lambda p: (p["SO/200_crit/TotalMass"].to_value("Msun") > 1e14)
+                            & (p["InputHalos/IsCentral"].value == 1)
     :type   select:         callable
     :param  property_names: names of the other datasets to read for the kept rows
     :type   property_names: list of str
-    :param  chunk_size:     number of rows of select_name read at a time
+    :param  chunk_size:     number of rows of select_name read at a time, rounded up to the total size of the nearest
+                            whole number of HDF5 chunks
     :type   chunk_size:     int
     :param  units:          units to return each property in, {name: unit}. If given, the kept rows are returned as
                             plain arrays of their comoving values in these units, instead of unyt arrays
@@ -332,15 +408,26 @@ def select_soap_rows(filename, select_name, select, property_names, chunk_size=2
     :param  remote:         the remote directory the catalogue is in. If None, on disk
     :type   remote:         hdfstream.RemoteDirectory
     """
+    single = isinstance(select_name, str)
+    select_names = [select_name] if single else list(dict.fromkeys(select_name))
+    if not select_names:
+        raise ValueError("select_soap_rows needs at least one property to select the rows with")
     # build list of row starting points to slice catalogue with.
-    rows = [
-        start + np.flatnonzero(select(drop_a_from_comoving_property(chunk[select_name])))
-        for start, chunk in read_soap_in_chunks(filename, [select_name], chunk_size, remote=remote)
-    ]
+    rows = []
+    for start, chunk in read_soap_in_chunks(filename, select_names, chunk_size, remote=remote):
+        values = {name: drop_a_from_comoving_property(chunk[name]) for name in select_names}
+        keep = np.asarray(select(values[select_name] if single else values), dtype=bool)
+        if keep.shape != (len(values[select_names[0]]),):
+            raise ValueError(
+                f"select must return one True or False per row of the chunk ({len(values[select_names[0]])}), "
+                f"not an array"
+            )
+        rows.append(start + np.flatnonzero(keep))
 
     rows = np.concatenate(rows) if rows else np.zeros(0, dtype=np.int64)
-    found = read_soap_selected_rows(filename, list(dict.fromkeys([select_name, *property_names])), rows, remote=remote)
-
+    found = read_soap_selected_rows(
+        filename, list(dict.fromkeys([*select_names, *property_names])), rows, remote=remote
+    )
     if units is not None:
         found = {name: drop_a_from_comoving_property(values).to_value(units[name]) for name, values in found.items()}
 

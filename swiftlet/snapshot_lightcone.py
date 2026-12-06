@@ -40,7 +40,13 @@ from . import hdf5stream_reader
 from . import mpi_support
 from .simulation_suites import Simulation
 from .snapshot_cosmology import SnapshotCosmology, as_astropy_cosmology
-from .soap_reader import soap_catalogue_length, read_soap_rows, read_soap_in_chunks, soap_unit_attributes  # noqa: F401
+from .soap_reader import (
+    soap_catalogue_length,
+    soap_catalogue_layout,
+    read_soap_rows,
+    read_soap_in_chunks,
+    soap_unit_attributes,
+)
 from . import snapshot_redshifts
 import datetime as dt
 import warnings
@@ -375,6 +381,9 @@ class HaloShellRead:
     :vartype catalogues:            list
     :ivar catalogue_lengths:        number of haloes in each catalogue, {snapshot number: rows}
     :vartype catalogue_lengths:     dict
+    :ivar catalogue_steps:          rows of the smallest whole HDF5 chunks of each catalogue (1 if not
+                                    chunked), {snapshot number: rows}: pieces read separately are multiples of it
+    :vartype catalogue_steps:       dict
     :ivar cell_snapshot:            the snapshot the box and cell metadata are read from
     :vartype cell_snapshot:         int
     :ivar cell_data:                its cell metadata, {cell_snapshot: cell metadata}
@@ -391,6 +400,7 @@ class HaloShellRead:
     pieces: list = field(default_factory=list)
     catalogues: list = field(default_factory=list)
     catalogue_lengths: dict = field(default_factory=dict)
+    catalogue_steps: dict = field(default_factory=dict)
     cell_snapshot: int = None
     cell_data: dict = field(default_factory=dict)
     max_requests_in_flight: int = None
@@ -3515,8 +3525,11 @@ class SnapshotLightcone:
                 shell.pieces.append(SnapshotReadRecord(snap_nr, tile, (z_sub_min, z_sub_max)))
                 shell.catalogues.append(HaloCatalogueSpec(snap_nr, tile, filename, (z_sub_min, z_sub_max)))
 
+            # get layout in terms of hdf5 dset chunks
             if tiles and snap_nr not in shell.catalogue_lengths:
-                shell.catalogue_lengths[snap_nr] = soap_catalogue_length(filename, remote=self.simulation.remote)
+                shell.catalogue_lengths[snap_nr], shell.catalogue_steps[snap_nr] = soap_catalogue_layout(
+                    filename, ("InputHalos/HaloCentre", "InputHalos/HaloCatalogueIndex"), remote=self.simulation.remote
+                )
 
         # update last lightcone shell used
         self.last_shell = self._halo_shell = shell
@@ -3541,6 +3554,8 @@ class SnapshotLightcone:
         """
         Split the SOAP catalogues to read into chunks of rows, in the order the haloes are placed.
 
+        Each chunk is rounded up to whole HDF5 chunks of the catalogue.
+
         Returns a list of HaloReadChunk.
 
         :param  shell:          the lightcone redshift shell gathered
@@ -3554,6 +3569,7 @@ class SnapshotLightcone:
         # iterate through the SOAP catalogues, at each snapshots number
         for snap_nr in dict.fromkeys(spec.snap_nr for spec in shell.catalogues):
             nr_rows = shell.catalogue_lengths[snap_nr]  # numb haloes to read
+            whole = shell.catalogue_steps.get(snap_nr, 1)  # rows of the smallest whole HDF5 chunks
 
             if chunk_size is None:
                 step = max(-(-nr_rows // nr_chunks_min), 1)
@@ -3561,6 +3577,7 @@ class SnapshotLightcone:
                 step = int(chunk_size)
                 if step < 1:
                     raise ValueError(f"soap_chunk_size must be at least 1, not {chunk_size}")
+            step = -(-step // whole) * whole  # round to the nearest whole HDF5 chunks
             for start in range(0, nr_rows, step):
                 # add new chunks
                 chunks.append(HaloReadChunk(snap_nr, start, min(start + step, nr_rows)))
@@ -3714,7 +3731,8 @@ class SnapshotLightcone:
         :param  use_snapshots:              snapshot numbers to use, as in gather_files, bypassing the usual
                                             redshift-range lookup
         :type   use_snapshots:              list or numpy.ndarray
-        :param  soap_chunk_size:            number of rows of a SOAP catalogue read at a time.
+        :param  soap_chunk_size:            number of rows of a SOAP catalogue read at a time, rounded up to whole HDF5
+                                            chunks of a catalogue on disk
         :type   soap_chunk_size:            int
         :param  comm:                       MPI communicator. If None, MPI.COMM_WORLD when the program runs with
                                             MPI on more than one rank (mpi_support.world_comm), otherwise serial

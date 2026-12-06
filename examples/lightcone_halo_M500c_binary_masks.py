@@ -6,6 +6,7 @@ within R500c of a haloes centre of mass are masked out.
 
 import argparse
 import numpy as np
+from swiftlet import Simulation
 from swiftlet.mask_halos import write_binary_masks
 
 # rotation angles (in radians) for the (1000 Mpc)^3 flamingo simulations,
@@ -149,8 +150,8 @@ if __name__ == "__main__":
     if comm_rank == 0:
         argparser = argparse.ArgumentParser()
 
-        argparser.add_argument("halo_lightcone_dir", type=str, help="base directory to halo lightcones")
-        argparser.add_argument("soap_dir", type=str, help="base directory to soap halo catalogues")
+        argparser.add_argument("box_res", type=str, help="box size and resolution label, e.g. L1000N1800")
+        argparser.add_argument("sim_name", type=str, help="name of the simulation, e.g. HYDRO_FIDUCIAL")
 
         argparser.add_argument("mask_filename", type=str, help="mask filename")
         argparser.add_argument("output_dir", type=str, help="base directory to write masks .hdf5 files too")
@@ -168,23 +169,27 @@ if __name__ == "__main__":
             choices=["discrete", "cumulative", "both"],
             help="which mass-bin definition(s) to build masks for",
         )
-
+        argparser.add_argument(
+            "--halo_lightcone_dir",
+            type=str,
+            default="sorted_hbt_lightcone_halos",
+            help="directory of the halo lightcones, relative to the simulation's directory (or absolute)",
+        )
         args = argparser.parse_args()
 
         args.lightcone_nr = np.asarray([args.lightcone_nr])
 
-        # formatted paths to soap and halo lightcone files
-        halo_cat_format = args.halo_lightcone_dir + "/lightcone{lightcone_nr}/lightcone_halos_{snap_nr:04d}.hdf5"
-        soap_cat_format = args.soap_dir + "/halo_properties_{snap_nr:04d}.hdf5"
-
     else:
         args = None
-        halo_cat_format = None
-        soap_cat_format = None
 
     args = comm.bcast(args)
-    halo_cat_format = comm.bcast(halo_cat_format)
-    soap_cat_format = comm.bcast(soap_cat_format)
+
+    # Define the Simulation: its SOAP catalogues and output list.
+    # Its directory is found as for any FLAMINGO simulation (see docs/user_guide/new_simulations_and_suites)
+    simulation = Simulation.from_label(args.box_res, args.sim_name)
+
+    # formatted path to the halo lightcone files, in the simulation's directory
+    halo_cat_format = args.halo_lightcone_dir + "/lightcone{lightcone_nr}/lightcone_halos_{snap_nr:04d}.hdf5"
 
     # get rotation angles in degree
     colatitiudes = ROTATIONS_L1[0, :] * 180 / np.pi
@@ -197,8 +202,8 @@ if __name__ == "__main__":
 
     # create masks using the same methods as make smoothed maps
     write_binary_masks(
+        simulation,
         halo_cat_format,
-        soap_cat_format,
         mass_property,
         radius_property,
         nshell=args.nshell,

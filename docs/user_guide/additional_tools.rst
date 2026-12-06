@@ -32,7 +32,8 @@ FLAMINGO lightcones and HEALPix maps
     (:func:`write_rotated_lightcone_chunks <swiftlet.healpix_map_utils.write_rotated_lightcone_chunks>`,
     :func:`sum_maps <swiftlet.healpix_map_utils.sum_maps>`)
 *   :mod:`swiftlet.mask_halos`: methods to build binary masks of the haloes in a HEALPix map, in bins of mass, with MPI
-    (:func:`write_binary_masks <swiftlet.mask_halos.write_binary_masks>`)
+    (:func:`write_binary_masks <swiftlet.mask_halos.write_binary_masks>`). It needs the ``[mpi]`` extra and h5py built
+    with parallel HDF5, as every rank writes into the same file (e.g. COSMA's h5py, see :ref:`use-with-cosma`)
 
 
 Redshifts, cosmology and units
