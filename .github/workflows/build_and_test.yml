@@ -86,6 +86,10 @@ jobs:
         token: ${{ secrets.CODECOV_TOKEN }}
         fail_ci_if_error: false
 
+    - name: Test the code blocks of the documentation
+      run: |
+        pytest -v docs/
+
   # without MPI: install and build lightcones in serial without mpi4py and virgodc installed
   no-mpi:
 
