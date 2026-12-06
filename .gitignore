@@ -17,25 +17,19 @@ __pycache__/
 # Run logs and example outputs
 logs/
 example_outputs/
+
 # the shell redshift files downloaded into the /data repository (not the package data in swiftlet/data)
 /data/
-swiftlet_env/
-read_counts/
 tests/snapshot_lightcone_test.py
 tests/snapshot_tracer_particle.py
-tests/compare_disk_and_remote.py
-test_compare_remote_mpi_to_serial.py
-extra_swift_lightcones
-extra_swift_lightcones/hmf.py
+extra_swift_lightcones/
 examples/large_examples/
-tests/test_lightcone_projections.pytest_figures/
-tests/test_small_boxes.py
+examples/talk_examples/
 lightcone_comp/
-talk_examples/
 colibre_test/
 docs/_build
 **/_build
 docs/api/generated/
 tools/commands.sh
 read_counts_12420773/
-
+colibre_halo_lightcones/

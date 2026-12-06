@@ -13,11 +13,11 @@
 ###############################################
 #
 # CHANGE AS NEEDED.
-# This example is written to run on COSMA8, 
-# please update the paths for: 
-#   - the modules, 
-#   - the slurm job, 
-#   - virtual environment 
+# This example is written to run on COSMA8,
+# please update the paths for:
+#   - the modules,
+#   - the slurm job,
+#   - virtual environment
 #
 ###############################################
 
@@ -54,4 +54,3 @@ for simulation in "L1000N1800 HYDRO_FIDUCIAL" "L0400N3008 Thermal"; do
         --output_dir="${output_dir}"
 
 done
-

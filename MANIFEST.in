@@ -1,4 +1,4 @@
-# The files of the source distribution (sdist) uploaded to PyPI. 
+# The files of the source distribution (sdist) uploaded to PyPI.
 # Leave out what isn't needed to build the package.
 prune docs
 prune examples

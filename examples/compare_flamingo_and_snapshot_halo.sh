@@ -25,4 +25,4 @@ export SWIFTLET_MAX_THREADS=${SLURM_CPUS_PER_TASK}
 python3 -u ./examples/compare_flamingo_and_snapshot_halo.py --box_res L2800N5040 --sim_name HYDRO_FIDUCIAL \
     --lightcone_nr 6 --shell_nr 1 --log_mass 14.5 --log_mass_min 13.5 \
     --flamingo_dir "FLAMINGO/L2p8_m9/L2p8_m9" --output_dir ./example_outputs/compare_flamingo_and_snapshot_halo \
-    --nside 16384 
+    --nside 16384

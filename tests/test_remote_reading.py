@@ -615,13 +615,15 @@ def test_halo_lightcone_file_from_a_remote_catalogue(fake_runs, fake_run_dir, tm
 
     local = fake_runs.format(snap_nr=snap_nr)
     # write test halo lightcone files
-    snapshot_lightcone.write_halo_lightcone_file(tmp_path / "local.hdf5", one, local, {}, one.metadata)
+    snapshot_lightcone.write_halo_lightcone_file(
+        tmp_path / "local.hdf5", one, soap_filename=local, properties={}, metadata=one.metadata
+    )
     snapshot_lightcone.write_halo_lightcone_file(
         tmp_path / "remote.hdf5",
         one,
-        os.path.relpath(local, fake_run_dir),
-        {},
-        one.metadata,
+        soap_filename=os.path.relpath(local, fake_run_dir),
+        properties={},
+        metadata=one.metadata,
         remote=FakeRemoteDirectory(fake_run_dir),
     )
 

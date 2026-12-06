@@ -44,12 +44,12 @@ Lightcones from snapshots
      - What it does
 
    * - ``snapshot_beam_particle_placement.py``
-     - places the particles from snapshots into a pencil beam over a set redshift range and plots where each particle 
+     - places the particles from snapshots into a pencil beam over a set redshift range and plots where each particle
        is. Repeated for beams pointing in different directions
 
    * - ``snapshot_beam_halo_placement.py`` / ``.sh``
      - places the haloes from SOAP catalogues in a :class:`SnapshotBeam <swiftlet.snapshot_lightcone.SnapshotBeam>`
-       and :class:`SnapshotSquareBeam <swiftlet.snapshot_lightcone.SnapshotSquareBeam>` lightcone for a set redshift 
+       and :class:`SnapshotSquareBeam <swiftlet.snapshot_lightcone.SnapshotSquareBeam>` lightcone for a set redshift
        shell, reading FLAMINGO from the hdfstream server (see :ref:`reading-remotely`)
 
    * - ``make_colibre_halo_lightcone.py`` / ``.sh``
@@ -61,7 +61,7 @@ Lightcones from snapshots
        through them (see :doc:`../user_guide/projections`)
 
    * - ``snapshot_beam_zoom_on_halos.py`` / ``.sh``
-     - zooms in on haloes within :class:`SnapshotBeam <swiftlet.snapshot_lightcone.SnapshotBeam>` and 
+     - zooms in on haloes within :class:`SnapshotBeam <swiftlet.snapshot_lightcone.SnapshotBeam>` and
        :class:`SnapshotSquareBeam <swiftlet.snapshot_lightcone.SnapshotSquareBeam>` (see :ref:`square-beams`) lightcones
 
    * - ``snapshot_smoothed_map.py`` / ``.sh``
@@ -69,26 +69,25 @@ Lightcones from snapshots
        COLIBRE L400_m7 and FLAMINGO L1_m9, with MPI
 
    * - ``compare_flamingo_and_snapshot_halo.py`` / ``.sh``
-     - finds the same halo in FLAMINGO L2p8_m9's on-the-fly halo lightcone and in a 
-       :class:`SnapshotBeam <swiftlet.snapshot_lightcone.SnapshotBeam>` built using FLAMINGO's observer position 
-       (see :ref:`observer-position`), then plots the two side by side. 
+     - finds the same halo in FLAMINGO L2p8_m9's on-the-fly halo lightcone and in a
+       :class:`SnapshotBeam <swiftlet.snapshot_lightcone.SnapshotBeam>` built using FLAMINGO's observer position
+       (see :ref:`observer-position`), then plots the two side by side.
 
    * - ``snapshot_number_density_comparison.py`` / ``.sh``
-     - compares the number density of dark matter particles in the snapshot lightcones with the expected 
+     - compares the number density of dark matter particles in the snapshot lightcones with the expected
        number density from the initial snapshots
 
    * - ``snapshot_close_repeat_check.py`` / ``.sh``
-     - checks a lightcone for close repeats of the same SWIFT cells before building it, for every orientation lock and 
+     - checks a lightcone for close repeats of the same SWIFT cells before building it, for every orientation lock and
        several seeds, which is presented in a summary plot.
        (see :doc:`../user_guide/repeated_objects`)
 
    * - ``snapshot_close_repeat_map.py`` / ``.sh``
-     - checks and plots the close line-of-sight repeats of the same SWIFT cells, for every orientation lock for each 
-       installed orientation table with a set orientation seed. Shows each pair on a Mollweide and then overlays 
-       the footprint of a planned beam lightcone beam (see :doc:`../user_guide/repeated_objects`). 
+     - checks and plots the close line-of-sight repeats of the same SWIFT cells, for every orientation lock for each
+       installed orientation table with a set orientation seed. Shows each pair on a Mollweide and then overlays
+       the footprint of a planned beam lightcone beam (see :doc:`../user_guide/repeated_objects`).
 
 
 .. seealso::
-  The ``examples/diagrams`` directory holds scripts that draw diagrams of how a lightcone is built: the lattice of 
+  The ``examples/diagrams`` directory holds scripts that draw diagrams of how a lightcone is built: the lattice of
   tiles, their re-orientation, the orientation locks, the redshift shells of the snapshots and the cells a beam selects.
-

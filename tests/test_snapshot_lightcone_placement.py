@@ -2525,7 +2525,11 @@ def test_observer_written_to_the_output_files(fake_runs, tmp_path):
     one_snapshot = snapshot_lightcone.LightconeOutput({k: v[keep] for k, v in halos.items()}, halos.metadata)
 
     snapshot_lightcone.write_halo_lightcone_file(
-        tmp_path / "halos.hdf5", one_snapshot, fake_runs.format(snap_nr=snap_nr), {}, one_snapshot.metadata
+        tmp_path / "halos.hdf5",
+        one_snapshot,
+        soap_filename=fake_runs.format(snap_nr=snap_nr),
+        properties={},
+        metadata=one_snapshot.metadata,
     )
 
     with h5py.File(tmp_path / "halos.hdf5", "r") as f:

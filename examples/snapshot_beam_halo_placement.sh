@@ -1,7 +1,7 @@
 #!/bin/bash -l
 
 
-# This example was written for use on COSMA: 
+# This example was written for use on COSMA:
 # CHANGE ALL PATHS AS NEEDED
 
 module purge
@@ -21,7 +21,7 @@ box_res="L1000N1800"
 sim_name="L1_m9"
 
 
-# FOR CIRCULAR BEAM 
+# FOR CIRCULAR BEAM
 
 output_dir=./example_outputs/snapshot_lightcone
 mkdir -p "${output_dir}"
@@ -31,7 +31,7 @@ python3 -u ./examples/snapshot_beam_halo_placement.py \
     --sim_name="${sim_name}" \
     --output_dir="${output_dir}" \
 
-# FOR SQUARE BEAM 
+# FOR SQUARE BEAM
 
 output_dir=./example_outputs/snapshot_lightcone
 mkdir -p "${output_dir}"

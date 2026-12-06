@@ -1,8 +1,8 @@
 #
 # Check the code style, docstrings, comments and spelling on every push to any branch.
 #
-# Each check is its own job, so a pull request lists which pass and which fail. 
-# The settings are in pyproject.toml ([tool.ruff], [tool.codespell], [tool.interrogate]) 
+# Each check is its own job, so a pull request lists which pass and which fail.
+# The settings are in pyproject.toml ([tool.ruff], [tool.codespell], [tool.interrogate])
 # and .flake8. Run the same checks locally with:
 #
 
@@ -25,73 +25,55 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  ruff-format:
-    name: Code formatting (ruff format)
+  pre-commit:
+    name: Style checks (pre-commit)
     runs-on: ubuntu-latest
-    # report without failing until the code has been reformatted once. Remove this line then
-    continue-on-error: true
     steps:
     - uses: actions/checkout@v4
     - uses: actions/setup-python@v5
       with:
         python-version: "3.12"
-    - run: pip install ruff
-    - name: Check the formatting
-      run: ruff format --check --diff .
+    - run: pip install pre-commit
+    # the hooks' environments, made again only when .pre-commit-config.yaml changes
+    - uses: actions/cache@v4
+      with:
+        path: ~/.cache/pre-commit
+        key: pre-commit-${{ hashFiles('.pre-commit-config.yaml') }}
+    - name: Install the hooks
+      run: pre-commit install-hooks
 
-  ruff-check:
-    name: Lint, docstring layout and comments (ruff check)
-    runs-on: ubuntu-latest
-    # report without failing until the existing problems are fixed. Remove this line then
-    continue-on-error: true
-    steps:
-    - uses: actions/checkout@v4
-    - uses: actions/setup-python@v5
-      with:
-        python-version: "3.12"
-    - run: pip install ruff
-    - name: Check the code
-      run: ruff check . --output-format=github
-    - name: Check the docstring summaries (the first sentence, then a blank line)
+    # every step runs, so one failing check doesn't hide the others; a hook that changes files fails, showing the diff
+    - name: Lint (ruff check)
       if: success() || failure()
-      run: python tools/check_docstring_summaries.py
-    
-  docstrings:
-    name: Docstrings are valid reStructuredText and match the signatures (flake8)
-    runs-on: ubuntu-latest
-    # report without failing until the existing problems are fixed. Remove this line then
-    continue-on-error: true
-    steps:
-    - uses: actions/checkout@v4
-    - uses: actions/setup-python@v5
-      with:
-        python-version: "3.12"
-    - run: pip install flake8 flake8-rst-docstrings pydoclint
-    - name: Check the docstrings
-      run: flake8 swiftlet --show-source --statistics
-      
-  spelling:
-    name: Spelling (codespell)
-    runs-on: ubuntu-latest
-    # report without failing until the existing typos are fixed. Remove this line then
-    continue-on-error: true
-    steps:
-    - uses: actions/checkout@v4
-    - uses: actions/setup-python@v5
-      with:
-        python-version: "3.12"
-    - run: pip install codespell
-    - name: Check the spelling
-      run: codespell
-
-  docstring-coverage:
-    name: Docstring coverage (interrogate)
-    runs-on: ubuntu-latest
-    steps:
-    - uses: actions/checkout@v4
-    - uses: actions/setup-python@v5
-      with:
-        python-version: "3.12"
-    - run: pip install interrogate
-    - name: Check the share of functions and classes with a docstring
-      run: interrogate swiftlet
+      run: pre-commit run ruff-check --all-files --show-diff-on-failure
+    - name: Code formatting (ruff format)
+      if: success() || failure()
+      run: pre-commit run ruff-format --all-files --show-diff-on-failure
+    - name: Files (merge conflicts, case conflicts, TOML and YAML, docstring first)
+      if: success() || failure()
+      run: |
+        status=0
+        for hook in check-merge-conflict check-case-conflict check-toml check-yaml check-docstring-first; do
+          pre-commit run "$hook" --all-files || status=1
+        done
+        exit $status
+    - name: Whitespace and line endings
+      if: success() || failure()
+      run: |
+        status=0
+        for hook in trailing-whitespace end-of-file-fixer mixed-line-ending; do
+          pre-commit run "$hook" --all-files --show-diff-on-failure || status=1
+        done
+        exit $status
+    - name: Spelling (codespell)
+      if: success() || failure()
+      run: pre-commit run codespell --all-files
+    - name: Docstrings are valid reStructuredText and match the signatures (flake8)
+      if: success() || failure()
+      run: pre-commit run flake8 --all-files
+    - name: Docstring summaries (the first sentence, then a blank line)
+      if: success() || failure()
+      run: pre-commit run docstring-summaries --all-files
+    - name: Docstring coverage, the share of functions and classes with a docstring (interrogate)
+      if: success() || failure()
+      run: pre-commit run interrogate --all-files
