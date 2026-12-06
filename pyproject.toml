@@ -42,7 +42,7 @@ classifiers = [
 
 [project.optional-dependencies]
 mpi = ["mpi4py", "virgodc>=1.0.2"] # MPI (mpi4py also needs an MPI library, e.g. pip install mpich)
-test = ["pytest", "sybil"]  # sybil: runs the code blocks of the documentation (pytest docs)
+test = ["pytest", "sybil", "pytest-cov>=7", "coverage[toml]>=7.10"]  # sybil: test code blocks of the docs
 examples = ["cmasher", "hdfstream","tqdm",]
 docs = ["sphinx", "sphinx-rtd-theme", "sphinx-design", "sphinxcontrib-mermaid"] # for building the documentation
 all = ["swiftlet-lightcones[test,examples]"]
@@ -64,6 +64,20 @@ include = ["swiftlet*"]
 
 # the installed orientation tables, and the FLAMINGO and COLIBRE simulation suites
 swiftlet = ["data/orientation_tables/*.yaml", "data/simulation_suites/*.yaml"]
+
+[tool.coverage.run]
+# test coverage (pytest --cov), uploaded to Codecov by .github/workflows/build_and_test.yml
+source = ["swiftlet"]
+branch = true
+# the MPI tests run scripts with mpiexec: each process writes its own data file, combined at the end
+parallel = true
+patch = ["subprocess"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+exclude_also = ['if __name__ == .__main__.:']
+
 
 [tool.setuptools_scm]
 version_scheme = "guess-next-dev"
