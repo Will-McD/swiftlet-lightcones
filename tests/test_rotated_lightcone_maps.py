@@ -8,6 +8,7 @@ worked out with healpy directly.
 
 import numpy as np
 import pytest
+import unyt
 
 h5py = pytest.importorskip("h5py")
 hp = pytest.importorskip("healpy")
@@ -94,8 +95,10 @@ def expected_chunk(values, name, first, stop, rotate_nside, output_nside, shift=
             data = hp.ud_grade(data, nside_out=rotate_nside, power=POWER[name])
         chunk_map += data
     theta, phi = THETA[first + shift], PHI[first + shift]
+
     if theta != 0 or phi != 0:
-        chunk_map = hp.Rotator(rot=[theta, phi], inv=True, deg=True).rotate_map_alms(chunk_map)
+        chunk_map = hp.Rotator(rot=[theta, phi], inv=True, deg=True).rotate_map_alms(chunk_map, use_pixel_weights=False)
+
     if rotate_nside != output_nside:
         chunk_map = hp.ud_grade(chunk_map, nside_out=output_nside, power=POWER[name])
     return chunk_map
@@ -147,11 +150,14 @@ def test_totals_match_healpy(shells, tmp_path, source, rotate_nside, output_nsid
             expected = sum(expected_chunk(values, name, a, b, rotate_at, output_nside) for a, b in CHUNKS)
             assert f[name].dtype == np.float64 and len(f[name]) == hp.nside2npix(output_nside)
             np.testing.assert_allclose(f[name][...], expected, rtol=1e-10)
+
         metadata = f["metadata"].attrs
         np.testing.assert_array_equal(metadata["angles"], [[THETA[a], PHI[a]] for a, _ in CHUNKS])
         np.testing.assert_array_equal(metadata["shell_numbers"], np.arange(len(THETA)))
         np.testing.assert_allclose(metadata["redshift"], REDSHIFTS)
+
         assert metadata["nside"][0] == output_nside and metadata["nside_rotate"][0] == rotate_at
+
     assert boxes == ["L1"]  # the redshift file of the box size in basedir
 
 
@@ -165,9 +171,11 @@ def test_shell_range_and_save_chunks(shells, tmp_path, source):
     chunks = [(0, 1), (1, 3), (3, 4)]  # shells 1, 2-3 and 4
     with h5py.File(outfile, "r") as f:
         assert sorted(name for name in f if name.startswith("chunk_")) == ["chunk_0", "chunk_1", "chunk_2"]
+
         for name in MAPS:
             rotated = [expected_chunk(values, name, a, b, NSIDE, NSIDE, shift=1) for a, b in chunks]
             np.testing.assert_allclose(f[name][...], sum(rotated), rtol=1e-10)
+
             for chunk_nr, (a, b) in enumerate(chunks):
                 chunk = f[f"chunk_{chunk_nr}"]
                 np.testing.assert_allclose(chunk[name][...], rotated[chunk_nr], rtol=1e-10)
@@ -226,12 +234,16 @@ def test_rotate_map_fast_with_pixel_weights(shells, tmp_path, monkeypatch):
         calls.append((float(theta.to_value("degree")), float(phi.to_value("degree")), map2alm_iter))
         if theta == 0.0 and phi == 0.0:
             return rotate_map_fast(base_map, theta, phi, nside)
-        return hp.Rotator(rot=[float(theta), float(phi)], inv=True, deg=True).rotate_map_alms(base_map), None
+        return hp.Rotator(rot=[float(theta), float(phi)], inv=True, deg=True).rotate_map_alms(
+            base_map, use_pixel_weights=False
+        ), None
 
     monkeypatch.setattr(healpix_map_utils, "healpy_pixel_weights_available", lambda **kwargs: True)
     monkeypatch.setattr(healpix_map_utils, "rotate_map_fast", recorded)
+
     outfile = write(basedir, tmp_path, map_names=["TotalMass"], map2alm_iter=1)
     assert calls == [(THETA[a], PHI[a], 1) for a, _ in CHUNKS]
+
     with h5py.File(outfile, "r") as f:
         expected = sum(expected_chunk(values, "TotalMass", a, b, NSIDE, NSIDE) for a, b in CHUNKS)
         np.testing.assert_allclose(f["TotalMass"][...], expected, rtol=1e-10)
@@ -273,13 +285,15 @@ def test_nside_read_from_the_maps(tmp_path, monkeypatch):
     outfile = write(basedir, tmp_path, output_nside=16, shell_redshift_file=str(redshift_file))
     with h5py.File(outfile, "r") as f:
         assert f["metadata"].attrs["nside_rotate"][0] == 16
+
         for name in MAPS:
             expected = 0
+
             for first, stop in CHUNKS:
                 chunk_map = sum(values[nr][name].astype(np.float64) for nr in range(first, stop))
                 if THETA[first] != 0 or PHI[first] != 0:
                     chunk_map = hp.Rotator(rot=[THETA[first], PHI[first]], inv=True, deg=True).rotate_map_alms(
-                        chunk_map
+                        chunk_map, use_pixel_weights=False
                     )
                 expected = expected + chunk_map
             np.testing.assert_allclose(f[name][...], expected, rtol=1e-10)

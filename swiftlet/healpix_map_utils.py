@@ -206,11 +206,16 @@ def rotate_map(base_map, theta, phi, ell_max=None, map_rotator_object=None):
     if map_rotator_object is None:
         map_rotator_object = hp.Rotator(rot=[theta.to_value(unyt.deg), phi.to_value(unyt.deg)], inv=True, deg=True)
 
-    with limit_openmp_threads():  # healpy alm transforms use threads set by SWIFTLET_MAX_THREADS
-        if ell_max is None:
-            return map_rotator_object.rotate_map_alms(base_map.astype(np.float64)), map_rotator_object
+    # pixel weights only if they are installed: never let healpy try to download them
+    nside = hp.npix2nside(len(base_map))
+    use_pixel_weights = healpy_pixel_weights_available(nside=nside)
+    datapath = check_healpy_pixel_weights(nside) if use_pixel_weights else None
 
-        return map_rotator_object.rotate_map_alms(base_map.astype(np.float64), lmax=ell_max), map_rotator_object
+    with limit_openmp_threads():  # healpy alm transforms use threads set by SWIFTLET_MAX_THREADS
+        rotated = map_rotator_object.rotate_map_alms(
+            base_map.astype(np.float64), use_pixel_weights=use_pixel_weights, lmax=ell_max, datapath=datapath
+        )
+    return rotated, map_rotator_object
 
 
 def rotate_map_fast(base_map, theta, phi, nside, ell_max=None, map_rotator_object=None, map2alm_iter=3):
