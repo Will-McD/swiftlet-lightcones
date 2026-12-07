@@ -106,33 +106,6 @@ def recorded_reads(monkeypatch):
     return reads
 
 
-def test_each_chunk_read_once(data_file, recorded_reads):
-    """
-    Test that reading many slices of a chunked dataset decompresses each HDF5 chunk holding a slice once, with no
-    overlaps and only chunks holding a slice.
-    """
-    filename, data = data_file
-    rng = np.random.default_rng(11)
-    starts, lengths = random_slices(rng, NR_ROWS, 400, 40)
-    keep = lengths > 0
-    starts, lengths = starts[keep], lengths[keep]
-    with h5py.File(filename, "r") as f:
-        values = reader.read_slices(f["gzip/coords"], starts, lengths)
-    np.testing.assert_array_equal(values, expected(data["coords"], starts, lengths))
-
-    chunk_rows = 1000
-    chunks_read = [set(range(first // chunk_rows, (stop - 1) // chunk_rows + 1)) for first, stop in recorded_reads]
-    all_read = set().union(*chunks_read)
-    assert sum(len(chunks) for chunks in chunks_read) == len(all_read)  # no chunk read twice
-    needed = {
-        chunk
-        for start, length in zip(starts, lengths)
-        for chunk in range(start // 1000, (start + length - 1) // 1000 + 1)
-    }
-    assert all_read == needed  # only chunks holding a slice
-    assert len(recorded_reads) <= len(needed) < len(starts)  # fewer reads than slices
-
-
 def test_contiguous_read_slice_by_slice(data_file, recorded_reads):
     """Check that a dataset that isn't chunked is read directly with one read per slice."""
     filename, _ = data_file

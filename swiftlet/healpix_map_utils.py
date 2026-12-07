@@ -92,11 +92,11 @@ def find_healpy_pixel_weights_dir(datapath=None):
         os.environ.get("HEALPY_PIXEL_WEIGHTS"),
         os.path.join(sys.prefix, "share", "healpy-data"),
     ]
+    candidates = [path for path in candidates if path]
     for path in candidates:
-        if path and os.path.isdir(os.path.join(path, "full_weights")):
+        if os.path.isdir(os.path.join(path, "full_weights")):
             return path
-    tried = [p for p in candidates if p]
-    raise FileNotFoundError(f"Could not find healpy pixel weights (no full_weights/folder in any of: {tried})")
+    raise FileNotFoundError(f"Could not find healpy pixel weights (no full_weights/ folder in any of: {candidates})")
 
 
 def check_healpy_pixel_weights(nside, datapath=None):
@@ -106,18 +106,24 @@ def check_healpy_pixel_weights(nside, datapath=None):
 
     Returns the datapath to pass to hp.map2alm.
 
+    Raises FileNotFoundError if no directory holds the weights of this nside.
+
     :param  nside:      nside of the map
     :type   nside:      int
     :param  datapath:   directory to check first for the pixel weights
     :type   datapath:   str
     """
-    datapath = find_healpy_pixel_weights_dir(datapath)
-
-    weights_file = os.path.join(datapath, "full_weights", f"healpix_full_weights_nside_{nside:04d}.fits")
-    if not os.path.isfile(weights_file):
-        raise FileNotFoundError(f"No healpy pixel weights for nside={nside}: expected {weights_file}")
-
-    return datapath
+    filename = os.path.join("full_weights", f"healpix_full_weights_nside_{int(nside):04d}.fits")
+    candidates = [
+        datapath,
+        os.environ.get("HEALPY_PIXEL_WEIGHTS"),
+        os.path.join(sys.prefix, "share", "healpy-data"),
+    ]
+    candidates = [path for path in candidates if path]
+    for path in candidates:
+        if os.path.isfile(os.path.join(path, filename)):
+            return path
+    raise FileNotFoundError(f"No healpy pixel weights for nside={nside}: no {filename} in any of {candidates}")
 
 
 def healpy_pixel_weights_available(nside=None, datapath=None):
@@ -129,23 +135,14 @@ def healpy_pixel_weights_available(nside=None, datapath=None):
     :param  datapath:   directory to check first for the pixel weights
     :type   datapath:   str
     """
-    candidates = [
-        datapath,
-        os.environ.get("HEALPY_PIXEL_WEIGHTS"),
-        os.path.join(sys.prefix, "share", "healpy-data"),
-    ]
-    for path in candidates:
-        if not path:
-            continue
-        weights_dir = os.path.join(path, "full_weights")
-        if not os.path.isdir(weights_dir):
-            continue
+    try:
         if nside is None:
-            return True
-        weights_file = os.path.join(weights_dir, f"healpix_full_weights_nside_{int(nside):04d}.fits")
-        if os.path.isfile(weights_file):
-            return True
-    return False
+            find_healpy_pixel_weights_dir(datapath)
+        else:
+            check_healpy_pixel_weights(nside, datapath)
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def get_common_maps(filenames):
@@ -245,7 +242,8 @@ def rotate_map_fast(base_map, theta, phi, nside, ell_max=None, map_rotator_objec
     if map_rotator_object is None:
         map_rotator_object = hp.Rotator(rot=[theta.to_value(unyt.deg), phi.to_value(unyt.deg)], inv=True, deg=True)
 
-    HEALPY_PIXEL_WEIGHTS = check_healpy_pixel_weights(nside)
+    # map2alm uses the weights of the map being rotated, whatever the nside it is rotated to
+    HEALPY_PIXEL_WEIGHTS = check_healpy_pixel_weights(hp.npix2nside(len(base_map)))
 
     with limit_openmp_threads():  # healpy alm transforms use threads set by SWIFTLET_MAX_THREADS
         alm = hp.map2alm(

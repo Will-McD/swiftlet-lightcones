@@ -126,14 +126,16 @@ mass, use :func:`select_soap_rows <swiftlet.soap_reader.select_soap_rows>` (see
 Writing halo lightcone files
 ----------------------------
 
-:func:`write_halo_lightcone_file` writes the haloes of one snapshot to an HDF5 file laid out like FLAMINGO's halo
-lightcones, so it can be read with `LightconeIO <https://lightconeio.readthedocs.io/en/latest/halo_lightcones.html>`_:
+:func:`write_halo_lightcone_file` writes the haloes (usually those of one snapshot) to an HDF5 file laid out like
+FLAMINGO's halo lightcones, so it can be read with
+`LightconeIO <https://lightconeio.readthedocs.io/en/latest/halo_lightcones.html>`_:
 
 *   the haloes are sorted by HEALPix pixel of their direction (``nside=16``, nested ordering, as LightconeIO uses), with
     an index of the haloes in each pixel, so a patch of sky can be read without reading the whole file
 *   the units, ``Cosmology`` and ``Units`` groups are taken from the snapshot's SOAP catalogue. Give the
-    simulation (``simulation=sim``), which finds the catalogue of the haloes' snapshot, on disk or remotely, or the
-    catalogue's path (``soap_filename``, with ``remote`` if not stored locally on disk).
+    simulation (``simulation=sim``), which finds the catalogue of the haloes' snapshot (of their lowest redshift
+    snapshot, or of ``snapshot_number``, if they are from several) or the catalogue's path
+    (``soap_filename``, with ``remote`` if not stored locally on disk).
 *   other SOAP properties of each halo can be written with them, as ``properties``: each name must be a dataset of
     the SOAP catalogue, whose units are copied with it
 *   the lightcone's ``.metadata`` is written too, so the file records how it was made
@@ -160,8 +162,8 @@ lightcones, so it can be read with `LightconeIO <https://lightconeio.readthedocs
     Write one file per snapshot, so that LightconeIO's ``HaloLightconeFile`` can pair the haloes of a file with their
     SOAP catalogue (one file per snapshot). A file can hold the haloes of several snapshots, but ``HaloLightconeFile``
     then can't pair them with a catalogue, you will have to perform this step yourself, snapshot by snapshot, with
-    ``Lightcone/SnapshotNumber`` and ``InputHalos/SOAPIndex``. ``simulation=`` only writes the haloes of one snapshot,
-    give ``soap_filename`` to write those of several.
+    ``Lightcone/SnapshotNumber`` and ``InputHalos/SOAPIndex``. The units, ``Cosmology`` and ``Units`` of such a file
+    are those of the SOAP catalogue of its lowest redshift snapshot, or of the ``snapshot_number`` given.
 
 
 Read a file back with LightconeIO, e.g. only the haloes within an angle of a direction:

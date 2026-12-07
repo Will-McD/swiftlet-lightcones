@@ -331,3 +331,86 @@ def test_downsample_powers_without_mpi(monkeypatch):
         return
     for name, power in healpix_map_utils.DOWNSAMPLE_POWERS.items():
         assert get_power(name) == power, name
+
+
+def fake_pixel_weights(directory, *nsides):
+    """
+    Write fake healpy pixel weight files of each nside to directory/full_weights and return the
+    directory as a str.
+    """
+    (directory / "full_weights").mkdir(parents=True)
+    for nside in nsides:
+        (directory / "full_weights" / f"healpix_full_weights_nside_{nside:04d}.fits").touch()
+    return str(directory)
+
+
+@pytest.fixture
+def weight_dirs(tmp_path, monkeypatch):
+    """
+    The three places pixel weights are looked for, in order: a datapath argument, HEALPY_PIXEL_WEIGHTS and
+    <sys.prefix>/share/healpy-data, as directories with no weights yet.
+    """
+    monkeypatch.setenv("HEALPY_PIXEL_WEIGHTS", str(tmp_path / "env"))
+    monkeypatch.setattr(healpix_map_utils.sys, "prefix", str(tmp_path / "venv"))
+    return tmp_path / "argument", tmp_path / "env", tmp_path / "venv" / "share" / "healpy-data"
+
+
+def test_pixel_weights_found_in_order(weight_dirs):
+    """
+    Check the pixel weights are looked for at the path given, then HEALPY_PIXEL_WEIGHTS, then
+    <sys.prefix>/share/healpy-data, and if there are no weights they are reported as missing instead of being
+    downloaded.
+    """
+    argument, env, share = weight_dirs
+    assert not healpix_map_utils.healpy_pixel_weights_available()
+    assert not healpix_map_utils.healpy_pixel_weights_available(nside=16)
+    with pytest.raises(FileNotFoundError, match="no full_weights/ folder"):
+        healpix_map_utils.find_healpy_pixel_weights_dir()
+    with pytest.raises(FileNotFoundError, match="No healpy pixel weights for nside=16"):
+        healpix_map_utils.check_healpy_pixel_weights(16)
+
+    for directory in (share, env, argument):  # each one found before those already there
+        fake_pixel_weights(directory, 16)
+        assert healpix_map_utils.find_healpy_pixel_weights_dir(str(argument)) == str(directory)
+        assert healpix_map_utils.check_healpy_pixel_weights(16, str(argument)) == str(directory)
+        assert healpix_map_utils.healpy_pixel_weights_available(nside=16, datapath=str(argument))
+    assert not healpix_map_utils.healpy_pixel_weights_available(nside=32, datapath=str(argument))
+
+
+def test_pixel_weights_of_each_nside_in_any_folder(weight_dirs):
+    """
+    Check the weights of an nside are found in the next folder if a previous file one holds only other nsides.
+    """
+    _, env, share = weight_dirs
+    fake_pixel_weights(env, 16)
+    fake_pixel_weights(share, 32)
+    assert healpix_map_utils.find_healpy_pixel_weights_dir() == str(env)
+    assert healpix_map_utils.check_healpy_pixel_weights(16) == str(env)
+    assert healpix_map_utils.check_healpy_pixel_weights(32) == str(share)
+    assert healpix_map_utils.healpy_pixel_weights_available(nside=32)
+    assert not healpix_map_utils.healpy_pixel_weights_available(nside=64)
+
+
+def test_rotate_map_fast_uses_weights_of_the_input_nside(weight_dirs, monkeypatch):
+    """
+    Check rotate_map_fast reads the pixel weights of the map it is given, not of the nside it outputs at and that the
+    map is rotated the same way as healpy does.
+    """
+    _, env, _ = weight_dirs
+    fake_pixel_weights(env, 16)  # only the input map's nside
+    map2alm = hp.map2alm
+    calls = []
+
+    def spy(base_map, **kwargs):
+        calls.append((hp.npix2nside(len(base_map)), kwargs["use_pixel_weights"], kwargs["datapath"]))
+        # the stand-in weight files can't be read: rotate without them
+        return map2alm(base_map, **{**kwargs, "use_pixel_weights": False, "datapath": None})
+
+    monkeypatch.setattr(healpix_map_utils.hp, "map2alm", spy)
+    base_map = np.random.default_rng(3).random(hp.nside2npix(16))
+    rotated, _ = healpix_map_utils.rotate_map_fast(base_map, 30.0 * unyt.deg, 60.0 * unyt.deg, 8, ell_max=24)
+
+    assert calls == [(16, True, str(env))]
+    rotator = hp.Rotator(rot=[30.0, 60.0], inv=True, deg=True)
+    alm = rotator.rotate_alm(map2alm(base_map, lmax=24, iter=3, use_pixel_weights=False), lmax=24)
+    np.testing.assert_allclose(rotated, hp.alm2map(alm, nside=8, lmax=24), rtol=1e-10, atol=1e-12)

@@ -150,59 +150,15 @@ def check_slices(starts, lengths):
     return starts, lengths
 
 
-def _read_slice_by_slice(dataset, starts, lengths, dtype=None, cap=None):
-    """
-    Returns the rows [start, start + length) of a dataset for each slice given, joined in order along the first axis.
-
-    DEPRECATED VERSION OF read_slices AND SHOULD NOT BE USED GOING FORWARD
-
-    Each chunk holds a run of slices with no whole unused hdf5 chunks between them or slice by slice if it isn't
-    chunked. Slices with no assigned rows are skipped.
-
-    :param  dataset:    the dataset to read, along its first axis: an h5py.Dataset or a remote dataset
-    :type   dataset:    h5py.Dataset
-    :param  starts:     first row of each slice, in ascending order
-    :type   starts:     numpy.ndarray
-    :param  lengths:    number of rows of each slice
-    :type   lengths:    numpy.ndarray
-    :param  dtype:      dtype of the array returned. If None, the dataset's
-    :type   dtype:      numpy.dtype
-    :param  cap:        held for the request, so at most its number of requests are in flight across MPI ranks. If
-                        None, no cap
-    :type   cap:        RequestCap
-    """
-    starts, lengths = check_slices(starts, lengths)
-    dtype = np.dtype(dtype or dataset.dtype)
-    values = np.empty((int(np.sum(lengths)),) + tuple(dataset.shape[1:]), dtype=dtype)
-
-    if len(starts) == 0:
-        return values
-
-    with cap.slot() if cap is not None else nullcontext():
-        if hasattr(dataset, "request_slices"):  # remote: one request for every slice
-            slices = [np.s_[int(start) : int(start + length)] for start, length in zip(starts, lengths)]
-            if dtype == np.dtype(dataset.dtype):
-                dataset.request_slices(slices, dest=values)
-            else:
-                values[...] = dataset.request_slices(slices)
-        else:  # on disk: one read of the union of the slices
-            file_space = dataset.id.get_space()
-            trailing = tuple(int(n) for n in file_space.get_simple_extent_dims()[1:])
-            file_space.select_none()
-            for start, length in zip(starts, lengths):
-                file_space.select_hyperslab(
-                    (int(start),) + (0,) * len(trailing), (int(length),) + trailing, op=h5py.h5s.SELECT_OR
-                )
-            dataset.id.read(h5py.h5s.create_simple(values.shape), file_space, values)
-    return values
-
-
 def read_slices(dataset, starts, lengths, dtype=None, cap=None, read_block_bytes=64 * 2**20):
     """
     Returns the rows [start, start + length) of a dataset for each slice given, joined in order along the first axis.
 
-    Each chunk holds a run of slices with no whole unused hdf5 chunks between them or slice by slice if it isn't
-    chunked. Slices with no assigned rows are skipped.
+
+    A remote dataset is read with one ``request_slices`` call for every slice, whilst a dataset stored on disk is read
+    in blocks of whole hdf5 chunks or slice-by-slice if the hdf5 dataset is not chunked.
+    Slices with no assigned rows are skipped.
+
 
     :param  dataset:            the dataset to read, along its first axis: an h5py.Dataset or a remote dataset
     :type   dataset:            h5py.Dataset
@@ -233,7 +189,7 @@ def read_slices(dataset, starts, lengths, dtype=None, cap=None, read_block_bytes
                 dataset.request_slices(slices, dest=values)
             else:
                 values[...] = dataset.request_slices(slices)
-        else:  # on disk: one read of the union of the slices
+        else:  # on disk: in whole chunks
             _read_on_disk(dataset, starts, lengths, values, read_block_bytes)
 
     return values
@@ -241,9 +197,12 @@ def read_slices(dataset, starts, lengths, dtype=None, cap=None, read_block_bytes
 
 def _dset_chunk_blocks(starts, ends, chunk_rows, block_chunks):
     """
-    Group slices, in order, into the blocks read at once from a chunked dataset and no chunk is split over two blocks.
+    Get the HDF5 chunks to read from a chunked dataset, in blocks that never split a chunk.
 
-    A block starts at the HDF5 chunk holding the first row of its first slice. The next slice joins the block if no
+    The chunks holding a slice are grouped into runs of whole hdf5 chunks, so each chunk is only decompressed once and
+    never split over multiple blocks. Each run is cut into blocks of at most block_chunks chunks.
+
+    A block starts at the hdf5 chunk holding the first row of its first slice. The next slice joins the block if no
     whole chunk lies unused between it and the slice before (so no chunk is decompressed only to be thrown away), and
     the block still ends within block_rows rows of its start.
 

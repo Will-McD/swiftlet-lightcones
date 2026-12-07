@@ -358,12 +358,27 @@ def read_shell_halo_properties(
             )
 
         ptr = halo_data["InputHalos/SOAPIndex"][i1:i2]
-        assert np.all(ptr >= 0)  # All halos in the lightcone should be found in SOAP
+
+        # every halo in the lightcone should be in its SOAP catalogue: checked on every rank, so they all stop
+        nr_missing = comm.allreduce(int(np.sum(ptr < 0)))
+        if nr_missing > 0:
+            raise ValueError(
+                f"{nr_missing} haloes of snapshot {int(snapnum)} in the halo lightcone files have no row in its SOAP "
+                f"catalogue {soap_fn} (InputHalos/SOAPIndex < 0)"
+            )
+        # fetch radius and mass from SOAP for this snapshot's haloes
         psort.fetch_elements(soap_data[radius_prop], ptr, result=halo_data[radius_prop][i1:i2], comm=comm)
         psort.fetch_elements(soap_data[mass_prop], ptr, result=halo_data[mass_prop][i1:i2], comm=comm)
 
-    assert np.all(halo_data[radius_prop] >= 0)
-    assert np.all(halo_data[mass_prop] >= 0)
+    # haloes from a snapshot not in snapshot_numbers have -1
+    for name in (radius_prop, mass_prop):
+        nr_negative = comm.allreduce(int(np.sum(np.asarray(halo_data[name]) < 0)))
+        if nr_negative > 0:
+            raise ValueError(
+                f"{nr_negative} haloes have a negative {name}: either their SOAP catalogue holds negative values, or "
+                "their snapshot (Lightcone/SnapshotNumber) is not one of the snapshots whose halo lightcone files were "
+                f"read, {[int(snap_nr) for snap_nr in snapshot_numbers]}"
+            )
 
     return halo_data
 
@@ -448,37 +463,6 @@ def local_aperture_pixels(nside, cluster_coords, radius_mpc, local_offset, nr_lo
         pixels.append(local_idx[(local_idx >= 0) & (local_idx < nr_local_pixels)])
 
     return pixels
-
-
-def mask_cluster_apertures_local(nside, cluster_coords, radius_mpc, local_offset, nr_local_pixels):
-    """
-    Stamp each halo's aperture onto only a given rank's slice of the sky.
-
-    global pixel indices [local_offset, local_offset + nr_local_pixels)
-
-    Returns the local mask, 0 inside a halo aperture and 1 otherwise, as numpy.uint8 values. If zero haloes on rank,
-    returns an all 1's mask.
-
-    :param  nside:              nside of the map
-    :type   nside:              int
-    :param  cluster_coords:     Cartesian comoving positions [Mpc] relative to the observer, shape (N, 3)
-    :type   cluster_coords:     numpy.ndarray
-    :param  radius_mpc:         comoving aperture radius [Mpc] for each halo, or a single radius for all haloes
-    :type   radius_mpc:         float or numpy.ndarray
-    :param  local_offset:       global index of the first pixel on this rank
-    :type   local_offset:       int
-    :param  nr_local_pixels:    number of pixels on this rank
-    :type   nr_local_pixels:    int
-    """
-    pixels = local_aperture_pixels(nside, cluster_coords, radius_mpc, local_offset, nr_local_pixels)
-    local_mask = np.ones(nr_local_pixels, dtype=np.uint8)
-    keep = np.ones(len(pixels), dtype=bool)
-    chosen = [pixels[i] for i in np.flatnonzero(keep)]
-
-    if chosen:
-        local_mask[np.concatenate(chosen)] = 0
-
-    return local_mask
 
 
 def route_halos_to_pixel_owners(theta_boundary, cluster_coords, radius_mpc, extra_arrays, comm):
@@ -712,7 +696,11 @@ def write_binary_masks(
     nr_total_pixels, nr_local_pixels, local_offset, theta_boundary = distribute_pixels(comm, nside)
     assert nr_total_pixels == hp.nside2npix(nside)
 
-    assert nr_local_pixels > 0, f"rank {comm_rank} has 0 local pixels (nside={nside}, comm_size={comm_size})"
+    if comm_size > nr_total_pixels:  # then some ranks have no pixels (the same test on every rank)
+        raise ValueError(
+            f"write_binary_masks shares the {nr_total_pixels} pixels of nside={nside} masks between the MPI ranks, so "
+            f"it runs on at most {nr_total_pixels} ranks, not {comm_size}"
+        )
 
     # Chunk boundaries aligned to per-rank pixel range.
     #'chunk_pixels' is the number of pixels on every rank, except the last.

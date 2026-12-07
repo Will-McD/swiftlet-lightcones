@@ -93,6 +93,7 @@ they do not catch:
 - Do not add stray files (`NOTES.md`, `PLAN.md`, scratch scripts, logs), data files, binaries, or commented-out code
   to the repository.
 
+
 ## Workflows
 
 - One branch per feature or code change, branched from `main`.

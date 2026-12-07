@@ -144,7 +144,7 @@ The following table summarises the test files and what they check.
 Snapshot lightcone placement tests
 ----------------------------------
 
-The lightcone placement tests are particularly extensive and take around 10 minutes to complete.
+The lightcone placement tests are extensive and can take around 10 minutes to complete.
 
 The following describes the various tests within `test_snapshot_lightcone_placement.py`:
 
@@ -195,6 +195,11 @@ The following describes the various tests within `test_snapshot_lightcone_placem
 *   Each call makes its own record of what its gather step found (``last_shell``), which a later call doesn't change;
     the cell metadata kept is only that of the current call; a serial call after an MPI one runs in serial.
 *   Particles and haloes choose the same snapshots for the same shell, with and without ``use_snapshots``.
+*   If :func:`swiftlet.snapshot_lightcone.write_halo_lightcone_file` is given a ``simulation``, it read the SOAP
+    catalogue of the haloes' snapshot, found from the haloes or given as a Python or NumPy integer. Haloes from several
+    different snapshots can be written to one file, using the SOAP catalogue of ``snapshot_number`` or by their lowest
+    redshift snapshot. It fails if a snapshot number isn't an integer, float or, and both a ``simulation`` and a
+    ``soap_filename``.
 *   A particle type missing from some snapshots adds none from them, and one in none of the snapshots raises a
     ``ValueError`` naming the types there are.
 *   ``Snapshot2Lightcone`` needs the tile, and moves every particle of a snapshot to where the lightcone places it.
