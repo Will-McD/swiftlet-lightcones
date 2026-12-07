@@ -479,8 +479,6 @@ def write_rotated_lightcone_chunks(
     elif hdf5_dset_kwargs is None:
         hdf5_dset_kwargs = {}
 
-    from lightcone_io.downsample_maps import get_power
-
     def write_dataset(group, name, data):
         """Write a map to the output file (or a group of it), replacing any existing dataset with the same name."""
         if name in group:
