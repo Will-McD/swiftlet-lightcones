@@ -263,6 +263,49 @@ def rotate_map_fast(base_map, theta, phi, nside, ell_max=None, map_rotator_objec
 
 _UNSET = object()
 
+# healpy ud_grade's power to downsample each lightcone map with: -2 sums the pixels, 0 averages them.
+# The same as lightcone_io.downsample_maps.get_power, which can't be imported without mpi4py, so we redefine it here.
+_SUMMED, _AVERAGED = -2, 0
+DOWNSAMPLE_POWERS = {
+    "TotalMass": _SUMMED,
+    "DarkMatterMass": _SUMMED,
+    "NeutrinoMass": _SUMMED,
+    "SmoothedGasMass": _SUMMED,
+    "UnsmoothedGasMass": _SUMMED,
+    "StellarMass": _SUMMED,
+    "BlackHoleMass": _SUMMED,
+    "StarFormationRate": _SUMMED,
+    "XrayErositaLowIntrinsicPhotons": _SUMMED,
+    "XrayErositaLowIntrinsicEnergies": _SUMMED,
+    "XrayErositaHighIntrinsicPhotons": _SUMMED,
+    "XrayErositaHighIntrinsicEnergies": _SUMMED,
+    "XrayROSATIntrinsicPhotons": _SUMMED,
+    "XrayROSATIntrinsicEnergies": _SUMMED,
+    "ComptonY": _AVERAGED,
+    "DopplerB": _AVERAGED,
+    "DM": _AVERAGED,
+}
+
+
+def downsample_power_of(map_name):
+    """
+    Returns healpy ud_grade's power to downsample a lightcone map.
+
+    Powers = -2 to sum the pixels and 0 to average them. Read from the same table as given in
+    lightcone_io.downsample_maps.get_power, but kept here as that module needs mpi4py, which is optional for SWIFTLET.
+
+    Raises KeyError for a map with no power known.
+
+    :param  map_name:   name of the lightcone map, e.g. "TotalMass"
+    :type   map_name:   str
+    """
+    if map_name not in DOWNSAMPLE_POWERS:
+        raise KeyError(
+            f"unknown downsampling power for {map_name!r}, add it to swiftlet.healpix_map_utils.DOWNSAMPLE_POWERS"
+        )
+    return DOWNSAMPLE_POWERS[map_name]
+
+
 # default compression of the maps written by sum_maps and write_rotated_lightcone_chunks
 MAP_DSET_KWARGS = {"compression": "gzip", "compression_opts": 4, "shuffle": True}
 
@@ -519,7 +562,7 @@ def write_rotated_lightcone_chunks(
 
         # sum chunks one map at a time and rotate each chunk after it is summed.
         for map_quantity in map_names:
-            downsample_power = get_power(map_quantity)
+            downsample_power = downsample_power_of(map_quantity)
             integrated_map = np.zeros(out_npix, dtype=np.float64)
 
             for chunk_nr, (first, stop) in enumerate(chunks):

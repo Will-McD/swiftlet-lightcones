@@ -646,7 +646,7 @@ def shifted_tables(tables, shift_in_eighths):
     return {**tables, "CellShifts": shifts}
 
 
-@pytest.mark.parametrize("nr_cells_axis", [8, 16])
+@pytest.mark.parametrize("nr_cells_axis", [16, pytest.param(32, marks=pytest.mark.slow)])
 def test_tables_are_clash_free_with_an_observer_shift(nr_cells_axis):
     """
     Check that adding an observer's shift [cells] to every row is the same as adding it to the tables' own cell shifts

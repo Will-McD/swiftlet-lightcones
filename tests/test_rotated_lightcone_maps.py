@@ -297,3 +297,37 @@ def test_nside_read_from_the_maps(tmp_path, monkeypatch):
                     )
                 expected = expected + chunk_map
             np.testing.assert_allclose(f[name][...], expected, rtol=1e-10)
+
+
+def test_no_pixel_weight_downloads(shells, tmp_path, monkeypatch):
+    """
+    Without installed pixel weights, test that the rotations never ask healpy to download them.
+
+    This is for machines without internet access, so each attempt waits for its timeout (up to a minute per rotation)
+    before going on without them.
+    """
+    import healpy.sphtfunc
+
+    downloads = []
+    monkeypatch.setattr(healpy.sphtfunc.data, "get_pkg_data_filename", lambda *args, **kwargs: downloads.append(args))
+    basedir, values, _ = shells
+    healpix_map_utils.rotate_map(values[0]["TotalMass"].astype(np.float64), THETA[0] * unyt.deg, PHI[0] * unyt.deg)
+    write(basedir, tmp_path)
+    assert downloads == []
+
+
+def test_downsample_powers_without_mpi(monkeypatch):
+    """
+    Test that the downsampling powers are read from the healpix_map_utils and not LightconeIo, which requires mpi4py,
+    but both sets of values match.
+    """
+    assert healpix_map_utils.downsample_power_of("TotalMass") == -2
+    assert healpix_map_utils.downsample_power_of("ComptonY") == 0
+    with pytest.raises(KeyError, match="unknown downsampling power for 'Nothing'"):
+        healpix_map_utils.downsample_power_of("Nothing")
+    try:
+        from lightcone_io.downsample_maps import get_power
+    except ImportError:  # no mpi4py: nothing to compare with
+        return
+    for name, power in healpix_map_utils.DOWNSAMPLE_POWERS.items():
+        assert get_power(name) == power, name

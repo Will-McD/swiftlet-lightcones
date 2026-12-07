@@ -207,7 +207,7 @@ def test_soap_catalogue_layout(tmp_path):
     ],
 )
 def test_halo_read_chunks_are_whole_hdf5_chunks(chunk_size, nr_chunks_min, step, expected_starts):
-    """
+    """and the docs blocks pass. Without mpi4py, 2 tests fail; checking whether they’re
     Check the pieces of a SOAP catalogue read by place_halos_in_shell start on HDF5 chunk boundaries and cover the whole
     chunks.
     """
@@ -227,7 +227,7 @@ def test_large_chunks_decompressed_once(tmp_path, monkeypatch, block_chunks):
     Test that Chunks larger than the HDF5 default chunk cache aren't kept between reads, so no two reads share a
     chunk, each read starts and ends on chunk boundaries and cover every chunk holding a slice exactly once.
     """
-    chunk_rows = 40_000  # 40 000 x 3 float64: 960 kB, approx 1 MB cache as default
+    chunk_rows = 40_000  # 40 000 x 3 float64: 960 kB
     rng = np.random.default_rng(3)
     data = rng.random((40 * chunk_rows + 123, 3))  # the last chunk part filled
     with h5py.File(tmp_path / "big_chunks.hdf5", "w") as f:
@@ -259,8 +259,11 @@ def test_large_chunks_decompressed_once(tmp_path, monkeypatch, block_chunks):
     lengths.append(len(data) - long_start)  # to the last row
     starts, lengths = np.array(starts), np.array(lengths)
 
-    with h5py.File(tmp_path / "big_chunks.hdf5", "r") as f:
-        assert f["coords"].id.get_access_plist().get_chunk_cache()[1] < 2 * chunk_rows * 3 * 8  # cache too small
+    # test with a chunk cache that is too small to keep a chunk between reads, e.g. FLAMINGO's 25 MB chunks with HDF5's
+    # default cache (1 MB).
+    # Set cache here so the test doesn't depend on the HDF5 version
+    with h5py.File(tmp_path / "big_chunks.hdf5", "r", rdcc_nbytes=chunk_rows * 3 * 8 // 2) as f:
+        assert f["coords"].id.get_access_plist().get_chunk_cache()[1] < chunk_rows * 3 * 8  # cache too small
         values = reader.read_slices(f["coords"], starts, lengths, read_block_bytes=block_bytes)
     np.testing.assert_array_equal(values, expected(data, starts, lengths))
 
