@@ -31,6 +31,7 @@ AI-assisted development tools may be used to support contributions, but we place
 
 The project maintainers reserve the right to reject contributions that do not meet these requirements.
 
+
 ## Declaring AI assistance
 
 Pull requests that made heavy use of AI tools must disclose which tools were used to help with review and future debugging. If applicable you should add a section titled **AI assistance** that gives:

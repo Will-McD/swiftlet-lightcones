@@ -2498,6 +2498,137 @@ def test_mpi_with_an_observer_position_matches_serial(fake_run_dir, fake_runs, t
         np.testing.assert_allclose(centre[order], serial_centre[serial_order], atol=1e-6)
 
 
+@pytest.fixture(scope="module")
+def halos_of_several_snapshots(fake_runs):
+    """
+    Return a Simulation object for the fake SOAP catalogues and the haloes from a beam lightcone spanning several
+    snapshots.
+    """
+    lightcone = new_lightcone(HALO_SIM, (1, 2, 3), "cube", ang_radius_deg=20.0, observer_position=OBSERVER)
+    halos = lightcone.place_halos_in_shell((0.05, 0.25), halo_format=fake_runs)
+    assert len(np.unique(halos["Lightcone/SnapshotNumber"].value)) > 1
+    return lightcone.simulation.with_paths(soap_format=fake_runs), halos
+
+
+def halos_of(halos, keep):
+    """Return the haloes selected by keep and their metadata."""
+    return snapshot_lightcone.LightconeOutput({name: values[keep] for name, values in halos.items()}, halos.metadata)
+
+
+@pytest.mark.parametrize("given", [None, "int", "numpy int"])
+def test_halo_file_soap_catalogue_from_simulation(halos_of_several_snapshots, fake_runs, tmp_path, given):
+    """
+    Test that write_halo_lightcone_file with simulation= reads the SOAP catalogue of the haloes' snapshot, found from
+    the haloes or given as a Python or NumPy integer (as read from Lightcone/SnapshotNumber).
+    """
+    simulation, halos = halos_of_several_snapshots
+    snap_nr = halos["Lightcone/SnapshotNumber"].value.astype(np.int64)[0]
+    one_snapshot = halos_of(halos, halos["Lightcone/SnapshotNumber"].value == snap_nr)
+    snapshot_number = {None: None, "int": int(snap_nr), "numpy int": snap_nr}[given]
+
+    assert simulation.soap_file(int(snap_nr)) == fake_runs.format(snap_nr=int(snap_nr))
+    snapshot_lightcone.write_halo_lightcone_file(
+        tmp_path / "halos.hdf5", one_snapshot, simulation=simulation, snapshot_number=snapshot_number
+    )
+    with h5py.File(tmp_path / "halos.hdf5", "r") as f, h5py.File(fake_runs.format(snap_nr=int(snap_nr)), "r") as soap:
+        for group in ("Cosmology", "Units"):  # the attributes copied from the SOAP catalogue
+            assert set(f[group].attrs) == set(soap[group].attrs) != set()
+        assert len(f["Lightcone/HaloCentre"]) == len(one_snapshot["Lightcone/HaloCentre"])
+
+
+@pytest.mark.parametrize("given", [None, "lowest redshift", "highest redshift"])
+def test_halo_file_of_several_snapshots(halos_of_several_snapshots, fake_runs, tmp_path, monkeypatch, given):
+    """
+    Test that haloes of several snapshots are all written to one file with simulation= the same way as when
+    soap_filename=, with the attributes of the SOAP catalogue of the snapshot_number given, or by default of the lowest
+    redshift snapshot.
+    """
+    simulation, halos = halos_of_several_snapshots
+    snapshots = np.unique(halos["Lightcone/SnapshotNumber"].value.astype(int))
+    redshifts = dict(zip(*simulation.snapshot_redshifts()))
+
+    lowest_redshift = min(snapshots, key=lambda snap_nr: redshifts[snap_nr])
+    assert lowest_redshift == snapshots[-1] and redshifts[snapshots[0]] > redshifts[lowest_redshift]
+
+    snapshot_number = {None: None, "lowest redshift": lowest_redshift, "highest redshift": snapshots[0]}[given]
+    expected_soap = fake_runs.format(snap_nr=int(lowest_redshift if snapshot_number is None else snapshot_number))
+
+    opened = []
+    open_file = snapshot_lightcone.hdf5stream_reader.open_file
+    monkeypatch.setattr(
+        snapshot_lightcone.hdf5stream_reader,
+        "open_file",
+        lambda filename, *args, **kwargs: opened.append(str(filename)) or open_file(filename, *args, **kwargs),
+    )
+    by_simulation, by_filename = tmp_path / "simulation.hdf5", tmp_path / "soap_filename.hdf5"
+    snapshot_lightcone.write_halo_lightcone_file(
+        by_simulation, halos, simulation=simulation, snapshot_number=snapshot_number
+    )
+    assert set(opened) == {expected_soap}
+
+    snapshot_lightcone.write_halo_lightcone_file(by_filename, halos, soap_filename=expected_soap)
+
+    with h5py.File(by_simulation, "r") as f, h5py.File(by_filename, "r") as reference:
+        written = np.unique(f["Lightcone/SnapshotNumber"][...].astype(int))
+        np.testing.assert_array_equal(written, snapshots)
+        assert len(f["Lightcone/HaloCentre"]) == len(halos["Lightcone/HaloCentre"])
+
+        for name in ("Lightcone/HaloCentre", "Lightcone/SnapshotNumber", "Index/NumHalosPerPixel"):
+            np.testing.assert_array_equal(f[name][...], reference[name][...])
+
+
+def test_halo_file_without_haloes_with_snapshot_number(halos_of_several_snapshots, fake_runs, tmp_path):
+    """
+    Test a halo lightcone file with no haloes is written when the snapshot number is given and fails when it is not.
+    """
+    simulation, halos = halos_of_several_snapshots
+    no_halos = halos_of(halos, np.zeros(len(halos["Lightcone/SnapshotNumber"]), dtype=bool))
+    snap_nr = int(halos["Lightcone/SnapshotNumber"].value[0])
+
+    with pytest.raises(ValueError, match="there are no haloes: give snapshot_number="):
+        snapshot_lightcone.write_halo_lightcone_file(tmp_path / "none.hdf5", no_halos, simulation=simulation)
+
+    snapshot_lightcone.write_halo_lightcone_file(
+        tmp_path / "empty.hdf5", no_halos, simulation=simulation, snapshot_number=snap_nr
+    )
+    with h5py.File(tmp_path / "empty.hdf5", "r") as f:
+        assert len(f["Lightcone/HaloCentre"]) == 0
+        assert np.sum(f["Index/NumHalosPerPixel"][...]) == 0
+
+
+@pytest.mark.parametrize(
+    "snapshot_number, error, match",
+    [
+        (2.0, ValueError, r"The snapshot_number given \(2.0\) is not one of the haloes' snapshots"),
+        ("77", ValueError, "snapshot_number must be an integer, not '77'"),
+        (True, ValueError, "snapshot_number must be an integer, not True"),
+        (10**6, ValueError, r"The snapshot_number given \(1000000\) is not one of the haloes' snapshots"),
+    ],
+)
+def test_halo_file_snapshot_number_refused(halos_of_several_snapshots, tmp_path, snapshot_number, error, match):
+    """
+    Test that write_halo_lightcone_file with simulation= refuses a snapshot number that isn't an integer or float and
+    when it isn't a snapshot of the haloes, without writing a file.
+    """
+    simulation, halos = halos_of_several_snapshots
+    with pytest.raises(error, match=match):
+        snapshot_lightcone.write_halo_lightcone_file(
+            tmp_path / "halos.hdf5", halos, simulation=simulation, snapshot_number=snapshot_number
+        )
+    assert not (tmp_path / "halos.hdf5").exists()
+
+
+def test_halo_file_simulation_or_soap_filename(halos_of_several_snapshots, fake_runs, tmp_path):
+    """Test that write_halo_lightcone_file takes the simulation or the SOAP catalogue's filename, not both."""
+    simulation, halos = halos_of_several_snapshots
+    with pytest.raises(TypeError, match="not both"):
+        snapshot_lightcone.write_halo_lightcone_file(
+            tmp_path / "halos.hdf5", halos, simulation=simulation, soap_filename=fake_runs.format(snap_nr=0)
+        )
+    with pytest.raises(TypeError, match="needs the haloes' SOAP catalogue"):
+        snapshot_lightcone.write_halo_lightcone_file(tmp_path / "halos.hdf5", halos)
+
+
 def test_observer_written_to_the_output_files(fake_runs, tmp_path):
     """
     Test that the observer position, its cell corner and the shift of every tile are written with the rest of the

@@ -151,19 +151,21 @@ def expected_mask(halos, radius_coef, mass_bin, rotation=None):
     return mask
 
 
-def write_masks(mask_halos, simulation_dir, tmp_path, latitudes, longitudes, bin_method="both", absolute=False):
-    """Write the masks of lightcone 0 and return the names of the files written."""
+def write_masks(
+    mask_halos, simulation_dir, tmp_path, latitudes, longitudes, bin_method="both", absolute=False, shells=SHELLS
+):
+    """Write the masks of lightcone 0 for the shells given and return the names of the files written."""
     halo_format = str(simulation_dir / HALO_FORMAT) if absolute else HALO_FORMAT
     tmp_path.mkdir(parents=True, exist_ok=True)
     shell_file = tmp_path / "shell_redshifts.txt"
-    np.savetxt(shell_file, SHELLS, delimiter=",")
+    np.savetxt(shell_file, shells, delimiter=",")
 
     mask_halos.write_binary_masks(
         Simulation.from_path(str(simulation_dir)),
         halo_format,
         "SO/500_crit/TotalMass",
         "SO/500_crit/SORadius",
-        nshell=len(SHELLS),
+        nshell=len(shells),
         nside=NSIDE,
         latitudes=latitudes,
         longitudes=longitudes,
@@ -240,6 +242,47 @@ def uncached(read_shell_halo_properties):
         return read_shell_halo_properties(*args, soap_cache={}, **kwargs)
 
     return read
+
+
+def test_shells_with_no_haloes_kept(mask_halos, simulation_dir, tmp_path):
+    """
+    Test that a shell where no halo is kept, whether its only halo isn't central or it has no haloes at all, has masks
+    of all ones, and the shell before it is masked as usual.
+    """
+    shells = np.array([[0.0, 0.05], [0.005, 0.015], [0.2, 0.3]])
+    assert [h[6] for h in HALOS if 0.005 <= h[3] <= 0.015] == [0]  # one halo, not central
+    assert not [h for h in HALOS if 0.2 <= h[3] <= 0.3]
+    no_rotation = np.zeros(len(shells))
+    files = write_masks(mask_halos, simulation_dir, tmp_path, no_rotation, no_rotation, "discrete", shells=shells)
+
+    with h5py.File(files["discrete"], "r") as f:
+        np.testing.assert_array_equal(f["metadata"].attrs["redshift_range"], shells)
+        for name in f["mask"]:
+            masks = f["mask"][name][...]
+            np.testing.assert_array_equal(masks[1:], 1, name)
+
+        kept = [h for h in HALOS if 0.0 <= h[3] <= 0.05 and h[6] == 1]
+        expected = expected_mask(kept, SCALE_RADIUS[1], f["metadata"].attrs["log_mass_bins"][2])
+        np.testing.assert_array_equal(f["mask"]["R1_M2"][0], expected)
+
+        assert np.any(expected == 0)
+
+
+@pytest.fixture
+def broken_simulation_dir(simulation_dir, tmp_path):
+    """Make a copy of the fake simulation that will be broken."""
+    copy = tmp_path / "runs" / BOX_RES / SIM_NAME
+    shutil.copytree(simulation_dir, copy)
+    return copy
+
+
+def test_halo_missing_from_its_soap_catalogue(mask_halos, broken_simulation_dir, tmp_path):
+    """Test that a file pointing a halo to not in a SOAP catalogue fails."""
+    with h5py.File(broken_simulation_dir / HALO_FORMAT.format(lightcone_nr=0, snap_nr=6), "r+") as f:
+        f["InputHalos/SOAPIndex"][1] = -1
+    no_rotation = np.zeros(len(SHELLS))
+    with pytest.raises(ValueError, match="1 haloes of snapshot 6 in the halo lightcone files have no row in its SOAP"):
+        write_masks(mask_halos, broken_simulation_dir, tmp_path / "masks", no_rotation, no_rotation, "discrete")
 
 
 @needs_mpi

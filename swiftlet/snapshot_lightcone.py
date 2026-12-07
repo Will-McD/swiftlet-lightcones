@@ -792,6 +792,12 @@ def write_halo_lightcone_file(
     The attributes of the haloes in the file are read from the SOAP catalogue at the path, ``soap_filename`` (with
     ``remote`` if it is read remotely) or the lowest redshift SOAP catalogue for the ``simulation``.
 
+    It is recommended to write one file per snapshot, so the halo lightcone can be easily paired with the SOAP
+    catalogues which stored per snapshot. The haloes may come from multiple snapshots, however the ``haloes`` must
+    contain a ``Lightcone/SnapshotNumber`` property. If  ``snapshot_number`` and  ``simulation`` is given, the files
+    metadata will be read from ``snapshot_number`` otherwise the lowest redshift snapshot from
+    ``Lightcone/SnapshotNumber`` is used.
+
     :param  filename:       path of the HDF5 file to write, e.g. lightcone_haloes_0127.hdf5
     :type   filename:       str
     :param  halos:          haloes placed by :func:`swiftlet.snapshot_lightcone.SnapshotLightcone.place_halos_in_shell`,
@@ -817,10 +823,10 @@ def write_halo_lightcone_file(
                             where its snapshots, SOAP catalogues and output list are. If None you must provide a
                             soap_filename and remote, if the soap catalogue is note stored on disk.
     :type   simulation:     swiftlet.simulation_suites.Simulation
-    :param  snapshot_number:    the snapshot number used by the soap_format from Simulation, used to set which snapshot
-                                the soap catalogues metadata is drawn from. This is only used if simulation is not None.
-                                If None, then the soap catalogue of lowest redshift snapshot found is used assumed.
-    :type   snapshot_number:    int
+    :param  snapshot_number:    the snapshot number the soap catalogues metadata is drawn from (i.e. used by the
+                                soap_format from Simulation). This is only used if simulation is not None.
+                                If None, then the soap catalogue of lowest redshift snapshot found is used for metadata.
+    :type   snapshot_number:    int or None
     """
     # remove units and convert to regular numpy arrays.
     centre = halos["Lightcone/HaloCentre"].to_value("Mpc")
@@ -865,29 +871,26 @@ def write_halo_lightcone_file(
             )
 
         remote = simulation.remote
+        snapshots = np.unique(np.asarray(halos["Lightcone/SnapshotNumber"]).astype(int))
 
         if snapshot_number is None:
-            snapshots = np.unique(np.asarray(halos["Lightcone/SnapshotNumber"]).astype(int))
-            if len(snapshots) != 1:
+            if len(snapshots) == 0:
                 raise ValueError(
-                    "write_halo_lightcone_file writes the haloes of one snapshots to pair them with a SOAP catalogue."
-                    + (
-                        "There are no haloes in the selected snapshot, use soap_filename="
-                        if len(snapshots) == 0
-                        else f"These haloes are from snapshots {snapshots.tolist()}. Write one file per snapshot."
-                    )
+                    "write_halo_lightcone_file pairs the haloes with the SOAP catalogue of their snapshot, but there "
+                    "are no haloes: give snapshot_number= (or soap_filename=)"
                 )
-            soap_filename = simulation.soap_file(int(snapshots[0]))
+            # the lowest redshift of the haloes' snapshots: SWIFT numbers its snapshots in time order
+            snapshot_number = int(snapshots[-1])
 
-        elif isinstance(snapshot_number, int):
-            if snapshot_number in np.unique(np.asarray(halos["Lightcone/SnapshotNumber"]).astype(int)):
-                soap_filename = simulation.soap_file(snapshot_number)
-            else:
-                raise ValueError(
-                    f"The haloes in the lightcone do not belong to the given snapshot number ({snapshot_number})"
-                )
-        else:
-            raise ValueError("The snapshot number is not recognised, it must be an integer")
+        # a NumPy integer (e.g. from Lightcone/SnapshotNumber) is an integer too, but True and False are not
+        if isinstance(snapshot_number, bool) or not isinstance(snapshot_number, (int, float, np.integer, np.floating)):
+            raise ValueError(f"snapshot_number must be an integer, not {snapshot_number!r}")
+        if len(snapshots) > 0 and int(snapshot_number) not in snapshots:
+            raise ValueError(
+                f"The snapshot_number given ({snapshot_number}) is not one of the haloes' snapshots, "
+                f"{snapshots.tolist()}"
+            )
+        soap_filename = simulation.soap_file(int(snapshot_number))
 
     if metadata is None:
         metadata = getattr(halos, "metadata", None)
