@@ -15,6 +15,9 @@ import pytest
 from sybil import Sybil
 from sybil.parsers.rest import PythonCodeBlockParser, SkipParser
 
+# Set before anything imports healpy, unless set already
+os.environ.setdefault("OMP_NUM_THREADS", "4")
+
 DOCS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(DOCS_DIR))
 sys.path.insert(0, str(DOCS_DIR.parent / "tests"))
