@@ -1,17 +1,19 @@
 #!/bin/env python
 """
-The SWIFT simulation suites (FLAMINGO and COLIBRE) and their simulations: where their files are and the redshifts they
-were output at.
+The SWIFT simulation suites (FLAMINGO and COLIBRE) and their simulations: where their files are and the redshifts the
+snapshots were output at.
 
-Every path to a snapshot or SOAP catalogue and every conversion between snapshot numbers and redshifts comes from a
-:class:`~swiftlet.simulation_suites.Simulation`, so they are the same wherever they are used.
+Every path to a snapshot or SOAP catalogue in addition to every conversion between a snapshots number and redshift comes
+from a :class:`~swiftlet.simulation_suites.Simulation`, so they are the same wherever they are used.
 
 - ``SimulationSuite``: track information that is the same for every simulation of a suite
 - ``Simulation``: one simulation, with its suite, box size and resolution label, name and directory
 
+The :class:`~swiftlet.simulation_suites.Simulation` class is used to pass information about a simulation to the
+lightcone building classes and functions of SWIFTLET.
 The suites are read from YAML files: FLAMINGO's and COLIBRE's are installed with SWIFTLET (in
 ``swiftlet/data/simulation_suites``), and the files in the directories listed in ``SWIFTLET_SUITES_DIR`` add new suites
-or update (and replace) an installed one of the same name. See :func:`~swiftlet.simulation_suites.read_suite_file`.
+or update (and replace) installed ones of the same name (See :func:`~swiftlet.simulation_suites.read_suite_file`).
 
 The base directory of each suite's simulations is taken from
 

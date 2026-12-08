@@ -268,10 +268,12 @@ def drop_a_from_comoving_property(arr):
     Drop the `a` factor from the units of a comoving property (e.g. lengths, densities, areas, volumes and pressures)
     without changing the value.
 
+    IMPORTANT: The units and arrays are still comoving, this function doesn't convert them to physical units.
+
     Positions in a lightcone are comoving, but each has its own expansion factor, so ``a`` cannot stay in their units as
-    it does in a snapshot's or SOAP catalogue's: e.g. lengths in units of a*snap_length become snap_length. Any power of
-    ``a`` is dropped (lengths, areas, volumes, densities, number densities, pressures, ...), and other factors such as
-    ``h`` are kept. An array without ``a`` in its units is returned as it is.
+    it does in a snapshot's or SOAP catalogue's (e.g. lengths in units of a*snap_length become snap_length). Any power
+    of ``a`` is dropped (lengths, areas, volumes, densities, number densities, pressures, ...), and other factors such
+    as ``h`` are kept. An array without ``a`` in its units is returned as it is.
 
     Returns the input array with updated units.
 

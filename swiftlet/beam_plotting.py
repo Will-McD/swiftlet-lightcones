@@ -1,8 +1,8 @@
 #!/bin/env python
 """
-Plot projections of a past lightcone beam as wedges, with redshift, comoving distance and angular axes.
+Plot projections and on-sky footprints of lightcone beams.
 
-This module is only for managing how the projections are plotted, the projections themselves are
+This module is only for managing how the projections and on-sky footprints are plotted, the projections themselves are
 made by :class:`~swiftlet.lightcone_projections.BeamProjection`.
 """
 

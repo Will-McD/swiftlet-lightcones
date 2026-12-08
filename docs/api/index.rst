@@ -105,5 +105,4 @@ Set-up and files
 
    table_files
    config
-   mpi_support
    threads

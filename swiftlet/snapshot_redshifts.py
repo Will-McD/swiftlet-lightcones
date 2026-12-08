@@ -1,10 +1,11 @@
 #!/bin/env python
 """
-The redshifts each snapshot of a simulation fills in a lightcone.
+The redshifts that each snapshot fills in a lightcone, where each snapshot covers the redshifts closer to the redshift
+it was output at than to its neighbouring snapshots.
 
-Each snapshot covers the redshifts closer to its own than to its neighbours'. The edges are the midpoints between each
-snapshot's own redshift and the redshifts of the snapshots before and after it. The first and final snapshots end at
-their own redshifts, so nothing is placed earlier than the first output or later than z = 0.
+The edges of the each snapshot's redshift range in the lightcone are the midpoints between each snapshot's own output
+redshift (read from the output list) and the redshifts of the snapshots before and after it. The first and final
+snapshots end at their own redshifts, so nothing is placed earlier than the first output or later than z = 0.
 
 When snapshots are missing, attempt to fill the gap with the available snapshots without exceeding the maximum allowed
 redshift spacing between adjacent snapshots (``MAX_SNAPSHOT_SPACING = 0.1``).

@@ -14,7 +14,7 @@ from .threads import limit_openmp_threads
 from . import hdf5stream_reader
 from .flamingo_lightcones import flamingo_shell_redshift_box, flamingo_shell_redshift_file
 
-__all__ = ["write_rotated_lightcone_chunks", "sum_maps", "rotate_map", "rotate_map_fast", "get_related_ipix"]
+__all__ = ["get_related_ipix", "write_rotated_lightcone_chunks", "sum_maps", "rotate_map", "rotate_map_fast"]
 
 
 def get_related_ipix(ipix, nside, levels, ordering="ring"):

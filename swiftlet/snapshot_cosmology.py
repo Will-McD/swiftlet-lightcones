@@ -3,9 +3,9 @@
 The cosmology of a SWIFT simulation (FLAMINGO or COLIBRE), read from one of its snapshots.
 
 The cosmology is the astropy w0waCDM given by the snapshot's Cosmology group (H0, Omega_m, Omega_lambda, Omega_b, w_0,
-w_a and T_CMB_0), with the hubble constant converted from SWIFT units to time using the snapshot's own unit registry.
+w_a and T_CMB_0), with the hubble constant converted from SWIFT units to time using the snapshot's own unyt registry.
 
-Adapted from lightcone_io/xray_utils.py of LightconeIO.
+Adapted from lightcone_io/xray_utils.py of LightconeIO to work with SWIFTLET's Simulation classes.
 
 For example::
 

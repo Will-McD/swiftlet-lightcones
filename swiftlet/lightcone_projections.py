@@ -1,5 +1,5 @@
 #!/bin/env python
-"""Project the particles in a slice through a lightcone beam onto 2D maps with swiftsimio."""
+"""Project the particles in a slice through a lightcone beam with swiftsimio."""
 
 import numpy as np
 import unyt
@@ -65,10 +65,10 @@ class BeamProjection:
     """
     Make simple projections of a past lightcone beam.
 
-    To build the projection first define the beam and a slice along the line of sight to project, then add particles
-    from the lightcone into the slice before projecting selected properties of the slices particles.
-    As the slice hold the particle data, multiple projections can be made from one slice using different properties and
-    particles or new properties can always be added to the slice.
+    To build the projection you first need to define both a beam and a slice along the line of sight to you want to
+    project, before adding particles from the lightcone into the slice. Once the slice is filled with particles, their
+    properties can be projected onto a 2D grid. Each filled slice can be reused and updated to make multiple
+    projections of different partile species and properties.
     """
 
     def __init__(
@@ -147,7 +147,7 @@ class BeamProjection:
 
     @property
     def dm_particle_data(self):
-        """DM particle data in the slice."""
+        """Dark matter particle data in the slice."""
         return self.particle_data["DM"]
 
     @dm_particle_data.setter
