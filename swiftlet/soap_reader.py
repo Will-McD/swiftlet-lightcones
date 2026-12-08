@@ -381,8 +381,9 @@ def select_soap_rows(filename, select_name, select, property_names, chunk_size=2
     """
     Read the rows of a SOAP catalogue selected by one or more of its properties.
 
-    Read the data from select_name in chunks, identify the rows to keep via a given `select` criteria and then read the
-    other properties only for the rows kept. The whole catalogue is never read or held in memory.
+    Select which rows or haloes of the SOAP catalogue to read by applying the selection criteria (`select`) to the
+    properties given to `select_name `. The identified rows to keep are then read for the other properties given to
+    `property_names`. The whole catalogue is never read or held in memory.
 
     Returns a dictionary of the read properties and 'row' which holds the indices of the kept rows.
 

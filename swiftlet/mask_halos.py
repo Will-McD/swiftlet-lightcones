@@ -1,12 +1,9 @@
 #!/bin/env python
 
 """
-Mask selection of haloes for a given radius and mass range.
+Build binary masks for a selection of haloes with varying apatures and mass-ranges.
 
-This module runs with MPI only and needs both mpi4py and virgodc which are optionally installed
-(pip install "swiftlet-lightcones[mpi]").
-
-This module runs with MPI only. It needs mpi4py and virgodc (which are optionally installed;
+This module runs with MPI only. It needs mpi4py and virgodc (which are optionally installed,
 pip install "swiftlet-lightcones[mpi]") and h5py built with parallel HDF5.
 write_binary_masks checks all three before it starts, and stops with an error if any are missing.
 """
@@ -541,7 +538,8 @@ def write_binary_masks(
     shell_redshift_file=None,
 ):
     """
-    Write binary halo masks per shell to a .hdf5 file.
+    Write binary halo masks per shell to a .hdf5 file
+    (See <https://github.com/Will-McD/swiftlet-lightcones/blob/main/examples/lightcone_halo_M500c_binary_masks.py>_).
 
     :param  simulation:         the Simulation the halo lightcones were made from. Its SOAP catalogues, output
                                 list and box size are used (give other paths with Simulation.with_paths)

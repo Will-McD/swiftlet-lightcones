@@ -3738,7 +3738,7 @@ class SnapshotLightcone:
                                             chunks of a catalogue on disk
         :type   soap_chunk_size:            int
         :param  comm:                       MPI communicator. If None, MPI.COMM_WORLD when the program runs with
-                                            MPI on more than one rank (mpi_support.world_comm), otherwise serial
+                                            MPI on more than one rank, otherwise serial
         :type   comm:                       mpi4py.MPI.Comm
         :param  redistribute_halos:         If True, with MPI, share the haloes placed evenly between the ranks
         :type   redistribute_halos:         bool

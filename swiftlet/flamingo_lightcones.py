@@ -6,7 +6,7 @@ import re
 from .config import SHELL_REDSHIFT_FILES, default_redshift_dir, download_shell_redshifts, environment_data_dir
 
 # no public names: what is here is used by the rest of the package
-__all__ = []
+__all__ = ["flamingo_shell_redshift_file", "flamingo_shell_redshift_box"]
 
 # the shell redshift file of each FLAMINGO box size: L1000 (1 Gpc) boxes use "L1", L2800 (2.8 Gpc) boxes "L2p8"
 SHELL_REDSHIFT_BOXES = {"L1000": "L1", "L2800": "L2p8"}
@@ -111,9 +111,10 @@ def flamingo_box_resolution(path):
 
 def flamingo_shell_redshift_box(path):
     """
-    Returns the FLAMINGO redshift shell file that corresponds to a simulations, found using a path to the lightcone
+    Returns the boxsize of a FLAMINGO simulation that has a redshift shell file, found using a path to the lightcone
     data.
 
+    The returned box is the same as that used for box= in flamingo_shell_redshift_file.
     The box is found from the box size and resolution label in the path (e.g. "L1000N1800"), or the name of the box on
     the hdfstream server (e.g. "L1_m9", the flamingo suite's box_res_aliases).
 

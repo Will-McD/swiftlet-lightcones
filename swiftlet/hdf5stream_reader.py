@@ -13,13 +13,10 @@ Every snapshot file is opened with :func:`open_file` and every slice of particle
         coordinates = read_slices(dataset, starts=[0, 1000], lengths=[10, 20])
 
 
-A remote dataset is read with one ``request_slices`` call for all the slices.
+A remote dataset is read with one ``request_slices`` call for all the slices, however :class:`RequestCap` holds the
+number of read requests across the MPI ranks to a maximum of 2 - 4 simultaneous requests.
 A chunked hdf5 dataset stored locally, on disk, is read in blocks of whole HDF5 chunks, each holding a run of slices
 that are then cut out in memory.
-:func:`read_slices` works for read simulations and SOAP catalogues that are disk and remote.
-
-When reading remote datasets :class:`RequestCap` holds the number of read requests across the MPI ranks to a maximum of
-2 - 4 simultaneous requests.
 """
 
 import os
@@ -294,14 +291,16 @@ class RequestCap:
     """
     At most max_requests read requests at once across the MPI ranks.
 
-    An MPI window on rank 0 holding two integers (the ongoing requests, the most request allowed).
-    Before a request a rank takes a slot (adds 1, if that keeps the count below the limit; otherwise it
-    waits and tries again), and gives it back after finishing the request or on an error. The number of ranks placing
-    the particles is not capped.
+    Creates an MPI window on rank 0, which holds two integers, the ongoing requests and the most request allowed.
+    Before a request a rank looks at available slots, if adding 1 to the number of ongoing requests keeps the count
+    below the limit then it takes the slot and makes a read request, otherwise it waits and tries again later. After
+    the request is finished or on an error, the slot is released.
+    The number of ranks placing the particles is not capped, so that ranks which have read particles are not idle whilst
+    waiting in the queue to make another request.
 
     Making and freeing the cap is done collectively, i.e. every rank takes part.
 
-    :ivar max_requests: the most requests in flight at once
+    :ivar max_requests: the maximum number of concurrent read requests allowed
     :vartype max_requests: int
     :ivar requests:     number of requests this rank made through the cap
     :vartype requests:  int
@@ -310,7 +309,7 @@ class RequestCap:
 
     :param  comm:           MPI communicator
     :type   comm:           mpi4py.MPI.Comm
-    :param  max_requests:   the most requests in flight at once, at least 1
+    :param  max_requests:   the maximum number of concurrent read requests allowed, must be at least 1.
     :type   max_requests:   int
     """
 

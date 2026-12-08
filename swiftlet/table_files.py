@@ -10,7 +10,7 @@ import re
 import numpy as np
 
 # no public names: what is here is used by the rest of the package
-__all__ = []
+__all__ = ["read_table_file", "write_table_file"]
 
 # a row of the table on a line of its own: "- [v, v, ...]", with an optional comment
 _ROW_LINE = re.compile(r"^\s+-\s*\[([^\]#]*)\]\s*(#.*)?$")

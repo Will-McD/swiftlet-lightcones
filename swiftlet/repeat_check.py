@@ -1,6 +1,6 @@
 #!/bin/env python
 """
-Identify and report replicas of the same SWIFT snapshot cells in a SnapshotLightcone.
+Identify and report where replicas of the same SWIFT snapshot cells are in a SnapshotLightcone.
 
 To generate a report of closeley repeated copies of cells in a lightcone::
 
@@ -220,14 +220,17 @@ def find_close_cell_repeats(
     ptype="PartType1",
 ):
     """
-    Identify where replicas of the same snapshot cells in adjacent tiles that are either clashing or have a small
+    Identify if replicas of the same snapshot cells in adjacent tiles are either clashing or if they have a small
     angular separation on the sky.
 
     Construct the lightcone at a cell level (no particle data is read) and identify, at the edges of
-    neighbouring tiles in the lightcone, if replicas of any cell are either in contact or within a given distance
-    (in general, max_separation, or along a given line of sight, max_los_separation).
+    neighbouring tiles in the lightcone, if replicas of any cell are either in contact orwithin a given distance
+    (in general: max_separation, or along a given line of sight: max_los_separation) The angular separation for what is
+    considered the line of sight is given by angle_deg.
     This function works for any COLIBRE or FLAMINGO simulation and all orientation tables (orientation lock and seeds
     included).
+
+    Note, the search is done in blocks of copies_per_block cells at a time, to limit peak memory usage.
 
     Returns the separation between pairs of repeated cells as a CloseRepeatReport.
 
