@@ -560,7 +560,7 @@ Each call makes its own record of what its gather step found, so nothing is carr
     :ref:`observer-position`).
 *   The cell metadata of the snapshots (read from each snapshot's file 0 by the gather step) is kept between calls, so
     the next shell, particle type or the haloes reuse what was read. With MPI it is read on rank 0 and sent to the
-    other ranks. :meth:`Snapshot2Lightcone <SnapshotLightcone.Snapshot2Lightcone>` uses it too.
+    other ranks. :meth:`snapshot_to_lightcone <SnapshotLightcone.snapshot_to_lightcone>` uses it too.
     :meth:`clear_cache <SnapshotLightcone.clear_cache>` drops it, e.g. to free its memory after a large shell, or if the
     snapshots change on disk.
 *   The MPI communicator (``comm``) of a call is passed to the methods that use it and never stored, so a serial call

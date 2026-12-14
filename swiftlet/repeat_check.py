@@ -171,7 +171,7 @@ def _cells_in_shell(lightcone, records, cell_data, tile_cells=None, cell_range=N
             ]
         if len(candidates) == 0:
             continue
-        coords = lightcone.Snapshot2Lightcone(record.snap_nr, box_centres[candidates], tile=record.tile)
+        coords = lightcone.snapshot_to_lightcone(record.snap_nr, box_centres[candidates], tile=record.tile)
 
         # keep the cells within half a cell diagonal of the lightcone's part of the shell (its cone, square or sky)
         keep, _ = lightcone._in_shell(

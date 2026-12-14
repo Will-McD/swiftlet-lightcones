@@ -1041,6 +1041,8 @@ class SnapshotLightcone:
     ang_side_length_deg = None
     square_rotation_deg = None
 
+    ##### Construction ################################################################################################
+
     def __init__(
         self,
         simulation,
@@ -1230,10 +1232,57 @@ class SnapshotLightcone:
         vector = ", ".join(f"{x:.4f}" for x in np.ravel(self.beam_vec))
         return f"beam along ({vector}), {self.ang_radius_deg:g} deg radius"
 
+    def _validate_ang_radius_deg(self, ang_radius_deg):
+        """
+        Check the angular radius given to the subclasses particle and halo placement methods.
+
+        Each subclass overrides this for their corresponding geometry.
+        SnapshotBeam: requires a radius and places an upper bound on ang_radius_deg
+        SnapshotSquareBeam: the radius of the circle through its corners, set from its side length
+        SnapshotAllSky: this doesn't need validating and ang_radius_deg is None
+
+        :param  ang_radius_deg: angular radius [deg] of the beam
+        :type   ang_radius_deg: float
+        """
+        # place holder for full-sky, only needed for beam and then it uses to sub-classes own method
+        pass
+
+    @staticmethod
+    def __define_beam_vector(beam_vector):
+        """
+        Check the beam vector and normalise it.
+
+        Returns the beam vector as a unit vector.
+
+        :param  beam_vector:    direction vector as an array of 3 floats
+        :type   beam_vector:    numpy.ndarray
+        """
+        beam_vector = np.asarray(beam_vector, dtype=float)
+        if beam_vector.shape != (3,):  # test for vector shape
+            raise ValueError("beam_vector must be a vector with shape (3,)")
+        norm = np.linalg.norm(beam_vector)
+        if norm == 0:  # test for non-zero vector
+            raise ValueError("beam_vector must be a nonzero vector")
+        return beam_vector / norm  # ensure unit vector
+
+    #### Public properties and metadata ##############################################################################
+
     @property
     def solid_angle(self):
         """The solid angle [sr] of the lightcone on the sky, 4 pi for an all-sky lightcone."""
         return 4.0 * np.pi
+
+    @property
+    def observer_snapshot_coords(self):
+        """
+        Returns a tuple (observer_position, observer_corner), the observer position [Mpc] given in the snapshot box and
+        the cell corner the observer is placed at [Mpc].
+
+        Without an observer position returns (None, None). The corner needs the snapshots' cell grid, so it is None
+        until the first gather or placing call (or snapshot_to_lightcone) reads cell metadata.
+        """
+        position = self.__observer_snapshot_coords
+        return (None if position is None else tuple(float(x) for x in position), self.__observer_corner)
 
     def lightcone_metadata(self, lightcone_redshift_range=None):
         """
@@ -1298,65 +1347,472 @@ class SnapshotLightcone:
 
         return metadata_dict
 
-    @property
-    def observer_snapshot_coords(self):
+    #### Public API: particles #######################################################################################
+
+    def gather_files(self, particle_type, lightcone_redshift_range, use_snapshots=None):
         """
-        Returns a tuple (observer_position, observer_corner), the observer position [Mpc] given in the snapshot box and
-        the cell corner the observer is placed at [Mpc].
+        Determine the snapshot files containing the particles needed to populate the lightcone.
 
-        Without an observer position returns (None, None). The corner needs the snapshots' cell grid, so it is None
-        until the first gather or placing call (or Snapshot2Lightcone) reads cell metadata.
+        Each snapshot file is found and a plan (FilePlan) is created to map each tile the cells in the file fill.
+        The plan is kept in ``last_shell.plans`` and placed by place_file_in_shell or iter_file_pieces, one file at a
+        time. This method is serial only, to place the files on several MPI ranks, share them between the ranks (e.g.
+        by FilePlan.nr_placed)
+
+        Returns a tuple (number of files found, a list FilePlan entries).
+
+        :param  particle_type:              particle type to gather, e.g. "PartType1"
+        :type   particle_type:              str
+        :param  lightcone_redshift_range:   minimum and maximum redshift of the lightcone shell [z_min, z_max]
+        :type   lightcone_redshift_range:   sequence of two floats
+        :param  use_snapshots:              snapshot numbers to use instead of the ones auto-selected from shell_z
+        :type   use_snapshots:              list or numpy.ndarray
         """
-        position = self.__observer_snapshot_coords
-        return (None if position is None else tuple(float(x) for x in position), self.__observer_corner)
+        shell = self._gather_files_for_ptype(particle_type, lightcone_redshift_range, use_snapshots)
+        return len(shell.plans), shell.plans
 
-    @contextmanager
-    def _mpi_call(self, comm) -> Iterator[None]:
+    def place_snapshot_particles_in_shell(
+        self,
+        lightcone_redshift_range,
+        property_names,
+        particle_types=["PartType0", "PartType1", "PartType5"],
+        use_snapshots=None,
+        comm=None,
+        redistribute_particles=False,
+        max_particles_per_read=None,
+        max_concurrent_requests=2,
+    ):
         """
-        Print the messages of a call from rank 0, for the length of the call.
+        Read and place every particle of the given type(s) into a lightcone shell.
 
-        The comm itself is passed to the methods that need it and not kept on the lightcone, so the next call never uses
-        it.
+        For each particle type, the gather step plans each snapshot file once (a FilePlan, kept in
+        ``last_shell.plans``), with every tile that uses it. Each file is then opened once and the particles in the
+        required cells are read in one request before being placed in every tile that uses them.
 
-        :param  comm:   MPI communicator of the call. If None, serial
-        :type   comm:   mpi4py.MPI.Comm
-        :yield:         nothing: the call runs inside the with block
+        With comm, whole files are passed out to the MPI ranks so each has about the same number of particles to place
+        (FilePlan.nr_placed), and each rank returns the particles it placed.
+
+        Returns a :class:`LightconeOutput` ``{particle type: particle data}``, with the lightcone's metadata.
+        ``Coordinates``, ``ParticleIDs``, ``ExpansionFactors`` and ``SnapshotNumber`` are always in the particle data
+        (and ``SmoothingLengths`` for every type but ``PartType1``).
+
+        :param  lightcone_redshift_range:   minimum and maximum redshift of the lightcone shell [z_min, z_max]
+        :type   lightcone_redshift_range:   sequence of two floats
+        :param  property_names:             particle properties to read, e.g. ["ParticleIDs", "Coordinates"]
+        :type   property_names:             list
+        :param  particle_types:             particle type(s) to place, e.g. "PartType1"
+        :type   particle_types:             str or list
+        :param  use_snapshots:              snapshot numbers to use instead of the ones selected from the redshift range
+        :type   use_snapshots:              list or numpy.ndarray
+        :param  comm:                       MPI communicator. If None, read in serial
+        :type   comm:                       mpi4py.MPI.Comm
+        :param  redistribute_particles:     If True, redistribute the particles evenly across the MPI ranks
+        :type   redistribute_particles:     bool
+        :param  max_particles_per_read:     largest number of particles read from a snapshot file at once (whole
+                                            cells). This can lower the peak memory of reading  particle data. If None,
+                                            all of a file's needed cells at once. Serial only for now
+        :type   max_particles_per_read:     int
+        :param  max_concurrent_requests:    with comm, the most read requests of remote data at once across the ranks.
+                                            Serial calls or accessing data on disk is never capped
+        :type   max_concurrent_requests:    int, str or None
         """
-        previous = self._log_rank
-        self._log_rank = None if comm is None else comm.Get_rank()
-        try:
-            yield
-        finally:
-            self._log_rank = previous
+        if property_names is None:
+            raise TypeError('place_snapshot_particles_in_shell needs property_names, e.g. ["Coordinates"]')
 
-    def _cell_data(self, snap_nr, cache):
+        # make sure particle types is iterable if a list is given
+        particle_types = [particle_types] if isinstance(particle_types, str) else list(particle_types)
+
+        with self._mpi_call(comm):
+            if comm is not None:
+                self._log(f"\nreading snapshot files in parallel on {comm.Get_size()} MPI ranks\n", level=1)
+
+            combined_dset = {}
+
+            # iterate through particle types,
+            for ptype in particle_types:
+                # a line between the messages of each particle type when there is more than one
+                if len(particle_types) > 1:
+                    self._log(separator_str(), level=1)
+
+                self._log(
+                    f"{ptype}: placing in {lightcone_redshift_range[0]} < z < {lightcone_redshift_range[1]}", level=1
+                )
+
+                combined_dset[ptype] = self.__populate_lightcone_with_ptype(
+                    particle_type=ptype,
+                    property_names=property_names,
+                    shell_z=lightcone_redshift_range,
+                    use_snapshots=use_snapshots,
+                    comm=comm,
+                    redistribute=redistribute_particles,
+                    max_particles_per_read=max_particles_per_read,
+                    max_concurrent_requests=max_concurrent_requests,
+                )
+
+            # record the settings that made the lightcone as metadata
+            metadata = self.lightcone_metadata(lightcone_redshift_range)
+
+        # Return the lightcone and its metadata
+        return LightconeOutput(
+            {ptype: LightconeOutput(data, metadata) for ptype, data in combined_dset.items()}, metadata
+        )
+
+    def place_file_in_shell(self, file_number, particle_type, property_names, tile=None, max_particles_per_read=None):
         """
-        Returns a dict with the cell metadata of a snapshot (__get_cell_data), read once and kept in the cache.
+        Read one snapshot file, selected by index, and place its particles in the lightcone.
 
-        :param  snap_nr:    snapshot number
-        :type   snap_nr:    int
-        :param  cache:      the cell metadata kept, {snapshot number: cell metadata}, e.g. ShellRead.cell_data
-        :type   cache:      dict
+        The file is read once: a cell used by several tiles is read once and its particles are placed in each of them.
+        If a tile is specified, only the particles in that tile are read and returned. The file is placed with the
+        observer position given to gather_files.
+
+        Returns the same per property particle data as place_snapshot_particles_in_shell, but containing only the
+        particles kept from the selected file (and tile), with the snapshot, file number and tile stored as metadata
+        (``snapshot_number``, ``file_number``, ``tile``). The output is empty if no particles from the file (or tile)
+        are inside the lightcone.
+
+        :param  file_number:            index of the files found by gather_files
+        :type   file_number:            int
+        :param  particle_type:          particle type being placed, e.g. "PartType1" (must match the ptype's passed to
+                                        gather_files)
+        :type   particle_type:          str
+        :param  property_names:         particle properties to read, e.g. ["ParticleIDs", "Coordinates"]; "TileIndex"
+                                        adds each particle's tile, (nx, ny, nz), or (nx, ny, nz, layer) with the
+                                        "sphere" lock
+        :type   property_names:         list
+        :param  tile:                   the tile to place the file's particles in, (nx, ny, nz) for every layer of it
+                                        with the "sphere" lock, or (nx, ny, nz, layer) for one. If None, every tile
+                                        that uses the file
+        :type   tile:                   tuple
+        :param  max_particles_per_read: largest number of particles read from the file at once (whole cells, so a
+                                        cell with more is read on its own); lowers the peak memory, the particles
+                                        placed are the same. If None, all the file's needed cells at once
+        :type   max_particles_per_read: int
         """
-        snap_nr = int(snap_nr)
-        if snap_nr not in cache:
-            cache[snap_nr] = self.__get_cell_data(snap_nr)
-        return cache[snap_nr]
+        shell, plan, uses, tile = self.__file_and_uses(file_number, particle_type, tile)
 
-    def _keep_cell_data(self, snapshots):
+        # record metadata
+        metadata = self.lightcone_metadata(shell.shell_z)
+        metadata.update(snapshot_number=int(plan.snap_nr), file_number=int(plan.file_nr), tile=tile)
+
+        if uses == []:
+            self._log(f"\nfile {file_number} has no particles for tile {tile}\n", level=2)
+            return LightconeOutput({}, metadata)
+
+        # get property names and populate lightcone
+        property_names = self._with_required_properties(particle_type, property_names)
+        particle_data = self.__read_and_place_plans(shell, [(plan, uses)], property_names, max_particles_per_read)
+
+        if particle_data["Coordinates"] is None:
+            self._log(f"\nNo particles kept from file {file_number}\n", level=2)
+            return LightconeOutput({}, metadata)  # return empty lightcone with associated metadata.
+
+        # compute lightcone redshift expansion factors (1/(redshift+1)) for each particle based on its comoving distance
+        self._attach_expansion_factors(particle_data)
+
+        return LightconeOutput(particle_data, metadata)  # return lightcone with metadata.
+
+    def iter_file_pieces(self, file_number, particle_type, property_names, tile=None, max_particles_per_read=None):
         """
-        Returns the lightcone's cell metadata cache, keeping only the snapshots given.
+        Read one snapshot file, selected by index, and yield its particles placed in the lightcone, one piece at a time.
 
-        Each gather step keeps the cell metadata of its shell's snapshots that is already cached and drops the rest.
-        The cache never holds more than one shell's snapshots.
+        A piece is the particles of one batch of cells found in a file. Each file is read once, one batch of
+        max_particles_per_read particles at a time. The particles read in each batch are copied for each time they
+        appear in the lightcone and placed straight away, so they can be written out and dropped before the next read
+        is made. Together, the pieces of a file are the particles of place_file_in_shell with the same arguments.
 
-        :param  snapshots:  the snapshot numbers of the shell being gathered
-        :type   snapshots:  iterable of int
+        Yields a LightconeOutput per (batch, tile) keeping particles, with the snapshot, file number, tile and batch
+        number in its metadata (``snapshot_number``, ``file_number``, ``tile``, ``batch``).
+
+        :param  file_number:            index of the files found by gather_files
+        :type   file_number:            int
+        :param  particle_type:          particle type being placed (must match the ptype passed to gather_files)
+        :type   particle_type:          str
+        :param  property_names:         particle properties to read, e.g. ["ParticleIDs", "Coordinates"]; "TileIndex"
+                                        adds each particle's tile
+        :type   property_names:         list
+        :param  tile:                   the tile to place the file's particles in, as for place_file_in_shell. If
+                                        None, every tile that uses the file
+        :type   tile:                   tuple
+        :param  max_particles_per_read: largest number of particles read from the file at once (whole cells). If
+                                        None, all the file's needed cells at once (one batch)
+        :type   max_particles_per_read: int
         """
-        keep = {int(n) for n in snapshots}
-        for snap_nr in [n for n in self._cell_cache if n not in keep]:
-            del self._cell_cache[snap_nr]
-        return self._cell_cache
+        shell, plan, uses, tile = self.__file_and_uses(file_number, particle_type, tile)
+        if uses == []:
+            return
+
+        property_names = self._with_required_properties(particle_type, property_names)
+        metadata = self.lightcone_metadata(shell.shell_z)
+
+        for batch_number, use, data in self.__iter_file_pieces(
+            shell, plan, property_names, uses, max_particles_per_read
+        ):
+            if len(data["SnapshotNumber"]) == 0:
+                continue
+
+            self._attach_expansion_factors(data)
+
+            piece_metadata = dict(
+                metadata, snapshot_number=int(plan.snap_nr), file_number=int(plan.file_nr), tile=use.tile
+            )
+
+            piece_metadata["batch"] = int(batch_number)
+
+            yield LightconeOutput(data, piece_metadata)
+
+    #### Public API: haloes ##########################################################################################
+
+    def gather_halo_catalogues(
+        self, lightcone_redshift_range, use_snapshots=None, snapshot_number=None, halo_format=None
+    ):
+        """
+        Halo counterpart of gather_files.
+
+        Find the tiles in the lightcone that are populated by every snapshot within the lightcones redshift range, as
+        done for the particles.
+        Note that SOAP catalogues are not sorted by cells like the snapshot particle data, so unlike for particles no
+        cells are selected and every halo of a catalogue is tested.
+        Each SOAP catalogue to read is recorded with its tile and the tile's redshift range as a HaloCatalogueSpec.
+        As done for particles, the tiles are also recorded and kept as ``last_shell`` in a HaloShellRead object.
+
+        Returns the list of HaloCatalogueSpec.
+
+        :param  lightcone_redshift_range:   minimum and maximum redshift of the lightcone shell [z_min, z_max]
+        :type   lightcone_redshift_range:   sequence of two floats
+        :param  use_snapshots:              snapshot numbers to use instead of the ones auto-selected from
+                                            lightcone_redshift_range
+        :type   use_snapshots:              list or numpy.ndarray
+        :param  snapshot_number:            the snapshot to read the box and cell metadata from. If None, the lowest
+                                            redshift snapshot used
+        :type   snapshot_number:            int
+        :param  halo_format:                format string of the SOAP catalogue filenames, using {snap_nr}. On disk, or
+                                            relative to the simulation's remote directory. If None, use the Simulations
+                                            set path (Simulation.soap_format)
+        :type   halo_format:                str
+        """
+        self.last_shell = None  # None until a shell is gathered
+        halo_format = self.simulation.soap_format if halo_format is None else halo_format
+        self.__require_files(halo_format)  # check SOAP catalogues can be found
+
+        # the snapshots, chosen as for the particles, with missing SOAP catalogues filled by the available ones
+        snapshots, z_ranges = self._shell_snapshots(lightcone_redshift_range, use_snapshots, halo_format=halo_format)
+
+        # read in halo shell, with settings
+        shell = HaloShellRead(
+            settings=HaloShellRead.settings_of(
+                halo_format, lightcone_redshift_range, self.ang_radius_deg, use_snapshots, snapshot_number
+            ),
+            shell_z=tuple(lightcone_redshift_range),
+            snapshots=snapshots,
+            z_ranges=z_ranges,
+        )
+
+        if len(shell.snapshots) == 0:
+            self._log("Haloes: no snapshots in the shell", level=1)
+            self.last_shell = self._halo_shell = shell
+            return shell.catalogues
+
+        # the box and cell grid, from one snapshot only
+        if snapshot_number is None:
+            with_files = [n for n in shell.snapshots[::-1] if int(n) in self._available_snapshots()]
+
+            if not with_files:
+                with_files = self._available_snapshots()[::-1]
+
+            if len(with_files) == 0:  # raise error if file not found
+                raise FileNotFoundError(
+                    f"no snapshot files found ({self.simulation.snapshot_file(0, 0)}, ...) to read the box and cell "
+                    "metadata from"
+                )
+
+            shell.cell_snapshot = int(with_files[0])
+
+        else:
+            self.__check_snapshots_exist([snapshot_number])
+            shell.cell_snapshot = int(snapshot_number)
+
+        # get cell metadata
+        shell.cell_data = self._keep_cell_data(list(shell.snapshots) + [shell.cell_snapshot])
+        cell_data = self._cell_data(shell.cell_snapshot, shell.cell_data)
+
+        # the observer's cell corner, from the cell grid
+        self._find_observer_corner(cell_data)
+
+        for snap_nr in shell.snapshots:
+            snap_nr = int(snap_nr)
+            snap_shell_z_range = self.__snapshot_shell_z_range(snap_nr, shell.shell_z, shell.z_ranges)
+
+            if snap_shell_z_range[0] > snap_shell_z_range[1]:
+                # the snapshot only touches the shell
+                continue
+
+            self.__log_snapshot_shell(snap_nr, snap_shell_z_range, "halos")  # update printout on snapshots being read
+
+            filename = halo_format.format(snap_nr=snap_nr)
+
+            # iterate through pieces of the tile
+            tiles = self._snapshot_tile_idx(snap_shell_z_range, cell_data)
+            for tile, z_sub_min, z_sub_max in tiles:
+                shell.pieces.append(SnapshotReadRecord(snap_nr, tile, (z_sub_min, z_sub_max)))
+                shell.catalogues.append(HaloCatalogueSpec(snap_nr, tile, filename, (z_sub_min, z_sub_max)))
+
+            # get layout in terms of hdf5 dset chunks
+            if tiles and snap_nr not in shell.catalogue_lengths:
+                shell.catalogue_lengths[snap_nr], shell.catalogue_steps[snap_nr] = soap_catalogue_layout(
+                    filename, ("InputHalos/HaloCentre", "InputHalos/HaloCatalogueIndex"), remote=self.simulation.remote
+                )
+
+        # update last lightcone shell used
+        self.last_shell = self._halo_shell = shell
+
+        snapshots_used = sorted(shell.catalogue_lengths)
+        self._log(
+            (f"\nHaloes: {len(shell.catalogues)} SOAP catalogue tiles to read for snapshots {snapshots_used}"),
+            level=1,
+        )
+        for spec in shell.catalogues:
+            self._log(
+                (
+                    f"\tsnap: {spec.snap_nr:<2},\ttile: {str(spec.tile):<10}, "
+                    f"\tredshift: {spec.z_range[0]:.4f} - {spec.z_range[1]:.4f}"
+                ),
+                level=2,
+            )
+
+        return shell.catalogues
+
+    def place_halos_in_shell(
+        self,
+        lightcone_redshift_range,
+        use_snapshots=None,
+        soap_chunk_size=None,
+        comm=None,
+        redistribute_halos=False,
+        snapshot_number=None,
+        max_concurrent_requests=2,
+        halo_format=None,
+    ):
+        """
+        Halo counterpart of place_snapshot_particles_in_shell.
+
+        Place the haloes of SOAP catalogues in a lightcone, exactly as done for the particles.
+        The catalogues are gathered (as done by gather_halo_catalogues), read, and their haloes moved into the
+        lightcone exactly as particles are, keeping only those inside the lightcone. If gather_halo_catalogues was
+        already called with the same arguments, what it found (a HaloShellRead) is reused, even if particles were placed
+        in between.
+
+        How the SOAP catalogues are read:
+
+        -   in serial (no comm, one MPI rank):  soap_chunk_size rows at a time, or each catalogue as a whole if None.
+        -   with MPI:   the catalogues are split into chunks of soap_chunk_size rows
+            (if None, each catalogue into one chunk per rank), shared between the ranks as particle files are.
+            Each rank reads only its own chunk, and returns the haloes it placed. With redistribute_halos, the haloes
+            are then shared evenly between the ranks.
+
+        The haloes placed are the same whichever way the catalogues are read (serial or MPI).
+
+        Tracks the fewest properties needed to look up any other property of a halo in the SOAP catalogues later:
+
+        -   ``Lightcone/HaloCentre``: the halo's centre, transformed into the lightcone frame exactly like a particle's
+            Coordinates.
+        -   ``Lightcone/ExpansionFactor``: the expansion factor at the halo's lightcone comoving distance.
+        -   ``Lightcone/SnapshotNumber``: the snapshot the halo came from.
+        -   ``InputHalos/HaloCatalogueIndex``: the halo's index in that snapshot's SOAP catalogue, as written in it.
+        -   ``InputHalos/SOAPIndex``: the row of the halo in that snapshot's SOAP catalogue.
+
+        Returns a :class:`LightconeOutput` of these properties, one row per halo placed.
+
+        :param  lightcone_redshift_range:   minimum and maximum redshift of the shell to populate [z_min, z_max]
+        :type   lightcone_redshift_range:   sequence of two floats
+        :param  use_snapshots:              snapshot numbers to use, as in gather_files, bypassing the usual
+                                            redshift-range lookup
+        :type   use_snapshots:              list or numpy.ndarray
+        :param  soap_chunk_size:            number of rows of a SOAP catalogue read at a time, rounded up to whole HDF5
+                                            chunks of a catalogue on disk
+        :type   soap_chunk_size:            int
+        :param  comm:                       MPI communicator. If None, MPI.COMM_WORLD when the program runs with
+                                            MPI on more than one rank, otherwise serial
+        :type   comm:                       mpi4py.MPI.Comm
+        :param  redistribute_halos:         If True, with MPI, share the haloes placed evenly between the ranks
+        :type   redistribute_halos:         bool
+        :param  snapshot_number:            snapshot to read the box and cell metadata from, see gather_halo_catalogues
+        :type   snapshot_number:            int
+        :param  max_concurrent_requests:    with MPI, the most read requests allowed at once across the ranks.
+                                            The default is 2 for a remote simulation and doesn't apply to data stored on
+                                            on disk or when operating in serial.
+        :type   max_concurrent_requests:    int or None
+        :param  halo_format:                format string for SOAP catalogue filenames (using {snap_nr}). The path must
+                                            point to files that are either on disk, or be relative to the simulation's
+                                            remote directory. If None, the Simulation defined path is used
+                                            (Simulation.soap_format)
+        :type   halo_format:                str
+        """
+        halo_format = self.simulation.soap_format if halo_format is None else halo_format
+
+        if comm is None and mpi_support.world_size() > 1:
+            comm = mpi_support.world_comm()
+
+        with self._mpi_call(comm):
+            return self.__place_halos(
+                halo_format,
+                lightcone_redshift_range,
+                use_snapshots,
+                soap_chunk_size,
+                comm,
+                redistribute_halos,
+                snapshot_number,
+                max_concurrent_requests,
+            )
+
+    #### Public API: utilities ########################################################################################
+
+    def snapshots_for_shell(self, lightcone_redshift_range, halo_format=None, range_tol=0.0):
+        """
+        Returns the snapshot numbers for the redshift range of the lightcone shell, from high to low redshift.
+
+        Read ahead and find which snapshots (and SOAP catalogues) are available on disk, then identify which snapshots
+        fill the lightcones redshift range. If any snapshots are missing, fill the gaps in redshift with the available
+        neighbouring snapshots and raise a SnapshotGapWarning.
+
+        Raise a ValueError if the redshift spacing between the snapshots is greater than MAX_SNAPSHOT_SPACING.
+
+        :param  lightcone_redshift_range:   minimum and maximum redshift of the lightcone shell [z_min, z_max]
+        :type   lightcone_redshift_range:   sequence of two floats
+        :param  halo_format:                see gather_halo_catalogues. If None, the snapshot files are looked for
+        :type   halo_format:                str
+        :param  range_tol:                  a snapshot edge within range_tol of the shell counts as touching it
+        :type   range_tol:                  float
+        """
+        return self.__snapshot_coverage(lightcone_redshift_range, halo_format, range_tol)[0]
+
+    def snapshot_to_lightcone(self, snapshot_number, coords, tile):
+        """
+        Move coordinates from a snapshot's box into a tile of the lightcone, as the particles of the snapshot are moved.
+
+        The tile's rotation, reflection and periodic shifts (with the shift of the lightcone's observer position) are
+        applied, then the box is moved to the tile's position. A snapshot can fill more than one tile of a shell, each
+        oriented differently, so the tile must always be specified (i.e. a tile of ``last_shell.pieces``).
+
+        Returns the lightcone coordinates [Mpc]
+
+        :param  snapshot_number:    snapshot number
+        :type   snapshot_number:    int
+        :param  coords:             comoving snapshot-frame (box) coordinates [Mpc]
+        :type   coords:             numpy.ndarray
+        :param  tile:               tile index: (nx, ny, n_los) for SnapshotBeam, (nx, ny, nz) for
+                                    SnapshotAllSky, with the spherical layer last for orientation_lock="sphere"
+        :type   tile:               tuple
+        """
+        coords = np.asarray(coords, dtype=float)
+        if coords.ndim != 2 or coords.shape[1] != 3:
+            raise ValueError("coords must be a vector with shape (N, 3)")
+
+        # the cell metadata kept (the snapshots of the last shell gathered), otherwise read without keeping it
+        cell_data = self._cell_cache.get(int(snapshot_number))
+
+        if cell_data is None:
+            cell_data = self.__get_cell_data(snapshot_number)
+
+        return self._to_lightcone(coords, tuple(tile), cell_data)
 
     def clear_cache(self):
         """
@@ -1368,242 +1824,7 @@ class SnapshotLightcone:
         """
         self._cell_cache.clear()
 
-    @staticmethod
-    def __define_beam_vector(beam_vector):
-        """
-        Check the beam vector and normalise it.
-
-        Returns the beam vector as a unit vector.
-
-        :param  beam_vector:    direction vector as an array of 3 floats
-        :type   beam_vector:    numpy.ndarray
-        """
-        beam_vector = np.asarray(beam_vector, dtype=float)
-        if beam_vector.shape != (3,):  # test for vector shape
-            raise ValueError("beam_vector must be a vector with shape (3,)")
-        norm = np.linalg.norm(beam_vector)
-        if norm == 0:  # test for non-zero vector
-            raise ValueError("beam_vector must be a nonzero vector")
-        return beam_vector / norm  # ensure unit vector
-
-    @staticmethod
-    def _with_required_properties(ptype, property_names):
-        """
-        Returns the properties to read: ParticleIDs, Coordinates and SmoothingLengths (except for dark matter).
-
-        :param  ptype:          particle type, e.g. "PartType1"
-        :type   ptype:          str
-        :param  property_names: particle properties asked for
-        :type   property_names: list
-        """
-        property_names = list(property_names)
-        needed = ["ParticleIDs", "Coordinates"] + ([] if ptype == "PartType1" else ["SmoothingLengths"])
-        return property_names + [name for name in needed if name not in property_names]
-
-    @staticmethod
-    def _cell_batches(lengths, max_particles_per_read=None):
-        """
-        Returns the cells split, in order, into batches of at most max_particles_per_read particles.
-
-        The batches are a list of index arrays into lengths. A cell is never split: a cell with more particles than
-        the limit is a batch on its own.
-
-        :param  lengths:                number of particles of each cell, in file order
-        :type   lengths:                numpy.ndarray
-        :param  max_particles_per_read: largest number of particles in a batch. If None, one batch of all the cells
-        :type   max_particles_per_read: int
-        """
-        lengths = np.asarray(lengths, dtype=np.int64)
-        if max_particles_per_read is None or len(lengths) == 0:
-            return [np.arange(len(lengths))]
-        if max_particles_per_read < 1:
-            raise ValueError(f"max_particles_per_read must be at least 1, not {max_particles_per_read}")
-        batches, first, in_batch = [], 0, 0
-        for cell, length in enumerate(lengths):
-            if in_batch > 0 and in_batch + length > max_particles_per_read:
-                batches.append(np.arange(first, cell))
-                first, in_batch = cell, 0
-            in_batch += length
-        batches.append(np.arange(first, len(lengths)))
-        return batches
-
-    @staticmethod
-    def _needed_cells(plan, uses=None):
-        """
-        Returns the positions in the plan of the cells needed (all if None) in file order.
-
-        :param  plan:   the file's plan
-        :type   plan:   FilePlan
-        :param  uses:   the uses (TileUse). If None, all of the plan's
-        :type   uses:   list
-        """
-        uses = plan.uses if uses is None else uses
-        if not uses:
-            return np.zeros(0, dtype=np.int64)
-        return np.unique(np.concatenate([use.cells for use in uses]))
-
-    def __read_cell_ranges(self, infile, ptype, prop, starts, lengths):
-        """
-        Returns one property of the particles in ranges of rows of an open snapshot file, as a unyt array in the
-        snapshot's units (without the expansion factor of comoving properties).
-
-        :param  infile:     the open snapshot file
-        :type   infile:     h5py.File
-        :param  ptype:      particle type, e.g. "PartType1"
-        :type   ptype:      str
-        :param  prop:       the property, e.g. "Coordinates"
-        :type   prop:       str
-        :param  starts:     first row of each range, e.g. of each set of adjacent cells
-        :type   starts:     numpy.ndarray
-        :param  lengths:    number of rows of each range
-        :type   lengths:    numpy.ndarray
-        """
-        if prop not in infile[ptype]:
-            raise ValueError(f"{prop} not found")
-
-        dataset = infile[ptype][prop]
-
-        values = hdf5stream_reader.read_slices(
-            dataset, starts, lengths, np.int64 if prop == "ParticleIDs" else None, cap=self._request_cap
-        )
-
-        units = sw_units.units_from_attributes(dict(dataset.attrs), self.unit_registry)
-        values = unyt.unyt_array(values, units)
-
-        # remote scale factor symbol from units
-        values = sw_units.drop_a_from_comoving_property(values)
-
-        return values
-
-    def __get_cell_data(self, snap_nr):
-        """
-        Read the cell metadata of a snapshot.
-
-        IMPORTANT: ALL CELL METADATA IS IN SNAPSHOT UNITS
-
-        Returns a dict of the number of cells, cell size, cell centres, box size, number of files, the file, offsets
-        and lengths of each cell per particle type, and the snapshot's unit metadata.
-
-        :param  snap_nr:    snapshot number
-        :type   snap_nr:    int
-        """
-        cell_data = {}
-
-        with self._open_snapshot_file(snap_nr, 0) as f:
-            # IMPORTANT: CELL METADATA IS IN SNAPSHOT UNITS
-            # The cell sizes, cell centres and box size are in the snapshot's length unit.
-            # The same as the particle coordinates.
-            # Therefore, cells have the same units as coords before they are converted to Mpc exactly and points on the
-            # faces of cells and the snapshot box stay on them when the snapshot is re-oriented
-
-            # the snapshot's units, also for its particles (see _set_unit_registry)
-            cell_data["unit_metadata"] = sw_units.snapshot_unit_metadata(f)
-            snap_length_registry = sw_units.unit_registry_from_metadata(cell_data["unit_metadata"])
-
-            def snap_length(values):
-                return unyt.unyt_array(values, "snap_length", registry=snap_length_registry)
-
-            cell_data["nr_cells"] = f["/Cells/Meta-data"].attrs["nr_cells"][0]  # total number of cells
-            cell_data["nr_cells_axis"] = f["/Cells/Meta-data"].attrs["dimension"][:]  # number of cells per axes
-            cell_data["cell_size"] = snap_length(f["/Cells/Meta-data"].attrs["size"])  # side length of cell
-            cell_data["cell_centres"] = snap_length(f["/Cells/Centres"][:, :])  # centre of each cell in snapshot coords
-            cell_data["snap_boxsize"] = snap_length(f["Header"].attrs["BoxSize"])  # box sidelength
-            cell_data["nr_files"] = f["Header"].attrs["NumFilesPerSnapshot"][0]  # num of subfiles
-
-            cells_in_file_dict = {}
-            snap_offsets = {}
-            snap_lengths = {}
-
-            for ptype_i in range(7):
-                if f["Header"].attrs["NumPart_Total"][ptype_i] > 0:
-                    cells_in_file_dict[f"PartType{ptype_i}"] = f[f"Cells/Files/PartType{ptype_i}"][...]
-
-                    snap_offsets[f"PartType{ptype_i}"] = f[f"/Cells/OffsetsInFile/PartType{ptype_i}"][...]
-                    snap_lengths[f"PartType{ptype_i}"] = f[f"/Cells/Counts/PartType{ptype_i}"][...]
-
-                    assert snap_offsets[f"PartType{ptype_i}"].shape == snap_lengths[f"PartType{ptype_i}"].shape
-                    assert np.shape(snap_offsets[f"PartType{ptype_i}"])[0] == np.shape(cell_data["cell_centres"])[0]
-
-            cell_data["cells_in_file"] = cells_in_file_dict
-            cell_data["offsets"] = snap_offsets
-            cell_data["lengths"] = snap_lengths
-
-        return cell_data
-
-    def _open_snapshot_file(self, snap_nr, file_nr):
-        """
-        Returns a snapshot file, open for reading.
-
-        Every snapshot file is opened here, for its cell metadata or its particles: on disk, or with hdfstream if the
-        simulation is remote (Simulation.remote).
-
-        :param  snap_nr:    snapshot number
-        :type   snap_nr:    int
-        :param  file_nr:    number of the file of the snapshot
-        :type   file_nr:    int
-        """
-        return hdf5stream_reader.open_file(self.simulation.snapshot_file(snap_nr, file_nr), self.simulation.remote)
-
-    def _set_unit_registry(self, unit_metadata):
-        """
-        Make the lightcone's unit registry from a snapshot's unit metadata.
-
-        :param  unit_metadata:  the snapshot's unit metadata, e.g. the cell metadata's "unit_metadata"
-        :type   unit_metadata:  dict
-        """
-        if self.unit_registry is None:
-            self.unit_registry = sw_units.unit_registry_from_metadata(unit_metadata)
-
-    def __comoving_distance_to_scalefactor(self, r, cosmo=None):
-        """
-        Compute the scale factor of particles based on comoving distance from observer.
-
-        :param  r:      comoving distance from the observer [Mpc]
-        :type   r:      float, numpy.ndarray or unyt.array.unyt_array
-        :param  cosmo:  cosmology. If None, use the snapshot cosmology
-        :type   cosmo:  astropy.cosmology.w0waCDM
-        """
-        cosmo = self.cosmo if cosmo is None else as_astropy_cosmology(cosmo)
-
-        if self.interp_redshift_from_comoving_distance is None:
-            raise ValueError("interpolation function not defined")
-
-        r = sw_units.apply_expected_units(r, unyt.Mpc)  # place distance in terms of Mpc
-        a = 1.0 / (self.interp_redshift_from_comoving_distance(r.to_value("Mpc")) + 1.0)
-
-        return a
-
-    def __redshift_from_comoving_distance(self, shell_z, n_grid, method="fast"):
-        """
-        Define the interpolation function for the redshift at a given comoving distance over the redshift range.
-
-        :param  shell_z:    minimum and maximum redshift [z_min, z_max]
-        :type   shell_z:    sequence of two floats
-        :param  n_grid:     number of points in the interpolation grid
-        :type   n_grid:     int
-        :param  method:     'fast' or 'precise', see docstring for define_redshift_at_comoving_distance_function
-        :type   method:     str
-        """
-        zmin = shell_z[0] - 0.01 if shell_z[0] > 0.01 else shell_z[0]
-        zmax = shell_z[1] + 0.01
-        self.interp_redshift_from_comoving_distance = define_redshift_at_comoving_distance_function(
-            self.cosmo, zmin, zmax, n_grid, method=method
-        )
-
-    def __snapshot_z_range(self, snapshot_number, z_ranges):
-        """
-        Returns the redshift range a snapshot fills, (z_min, z_max).
-
-        The range increases when a snpahot fills in for its neighbours.
-
-        :param  snapshot_number:    snapshot number
-        :type   snapshot_number:    int
-        :param  z_ranges:           the ranges of the snapshots filling in for missing ones, see _shell_snapshots
-        :type   z_ranges:           dict
-        """
-        if int(snapshot_number) in z_ranges:
-            return z_ranges[int(snapshot_number)]
-        return self.simulation.snapshot_redshift_range(snapshot_number)
+    #### Snapshots, redshifts and the files they need ################################################################
 
     def _available_snapshots(self, halo_format=None):
         """
@@ -1631,64 +1852,6 @@ class SnapshotLightcone:
             self._available_snapshot_cache[halo_format] = np.array(available, dtype=int)
 
         return self._available_snapshot_cache[halo_format]
-
-    def snapshots_for_shell(self, lightcone_redshift_range, halo_format=None, range_tol=0.0):
-        """
-        Returns the snapshot numbers for the redshift range of the lightcone shell, from high to low redshift.
-
-        Read ahead and find which snapshots (and SOAP catalogues) are available on disk, then identify which snapshots
-        fill the lightcones redshift range. If any snapshots are missing, fill the gaps in redshift with the available
-        neighbouring snapshots and raise a SnapshotGapWarning.
-
-        Raise a ValueError if the redshift spacing between the snapshots is greater than MAX_SNAPSHOT_SPACING.
-
-        :param  lightcone_redshift_range:   minimum and maximum redshift of the lightcone shell [z_min, z_max]
-        :type   lightcone_redshift_range:   sequence of two floats
-        :param  halo_format:                see gather_halo_catalogues. If None, the snapshot files are looked for
-        :type   halo_format:                str
-        :param  range_tol:                  a snapshot edge within range_tol of the shell counts as touching it
-        :type   range_tol:                  float
-        """
-        return self.__snapshot_coverage(lightcone_redshift_range, halo_format, range_tol)[0]
-
-    def __snapshot_coverage(self, shell_z, halo_format, range_tol, stacklevel=4):
-        """
-        The snapshots that fill a shell and the redshift range each fills, missing ones filled by their neighbours.
-
-        Returns a tuple (snapshot numbers from high to low redshift, {snapshot number: (z_min, z_max)}).
-
-        :param  shell_z:        minimum and maximum redshift of the lightcone shell [z_min, z_max]
-        :type   shell_z:        sequence of two floats
-        :param  halo_format:    see gather_halo_catalogues. If None, the snapshot files are looked for
-        :type   halo_format:    str
-        :param  range_tol:      a snapshot edge within range_tol of the shell counts as touching it
-        :type   range_tol:      float
-        :param  stacklevel:     stacklevel of the SnapshotGapWarning, to point at the user's call
-        :type   stacklevel:     int
-        """
-        data_type = "snapshot files" if halo_format is None else "SOAP catalogues"
-        label = f"{self.simulation.box_res}/{self.simulation.name}"
-        try:
-            coverage = snapshot_redshifts.snapshot_coverage(
-                self.simulation.output_redshifts, shell_z, self._available_snapshots(halo_format), range_tol=range_tol
-            )
-        except ValueError as error:
-            raise ValueError(f"{label}, {data_type}: {error}") from None
-
-        # if missing / filling gaps then give warning
-        if coverage.missing and mpi_support.world_rank() == 0:
-            # snapshots filling the gaps
-            filled = "; ".join(
-                f"snapshot {n} by {' and '.join(str(m) for m in by)}" for n, by in coverage.filled_by.items()
-            )
-            # warning message: explain gaps + what snapshots fill gaps.
-            warning_str = (
-                f"{label}: the {data_type} of snapshots {coverage.missing} are missing. Filling the gaps with"
-                f" neighbouring snapshots: {filled}"
-            )
-            warnings.warn(warning_str, SnapshotGapWarning, stacklevel=stacklevel)
-
-        return np.asarray(coverage.snapshots, dtype=int)[::-1], dict(coverage.ranges)
 
     def _shell_snapshots(self, shell_z, use_snapshots=None, halo_format=None, snapshot_range_tol=1e-5):
         """
@@ -1732,6 +1895,148 @@ class SnapshotLightcone:
             self.__warn_use_snapshots_gaps(shell_z, snapshots)
 
         return snapshots, z_ranges
+
+    def __snapshot_coverage(self, shell_z, halo_format, range_tol, stacklevel=4):
+        """
+        The snapshots that fill a shell and the redshift range each fills, missing ones filled by their neighbours.
+
+        Returns a tuple (snapshot numbers from high to low redshift, {snapshot number: (z_min, z_max)}).
+
+        :param  shell_z:        minimum and maximum redshift of the lightcone shell [z_min, z_max]
+        :type   shell_z:        sequence of two floats
+        :param  halo_format:    see gather_halo_catalogues. If None, the snapshot files are looked for
+        :type   halo_format:    str
+        :param  range_tol:      a snapshot edge within range_tol of the shell counts as touching it
+        :type   range_tol:      float
+        :param  stacklevel:     stacklevel of the SnapshotGapWarning, to point at the user's call
+        :type   stacklevel:     int
+        """
+        data_type = "snapshot files" if halo_format is None else "SOAP catalogues"
+        label = f"{self.simulation.box_res}/{self.simulation.name}"
+        try:
+            coverage = snapshot_redshifts.snapshot_coverage(
+                self.simulation.output_redshifts, shell_z, self._available_snapshots(halo_format), range_tol=range_tol
+            )
+        except ValueError as error:
+            raise ValueError(f"{label}, {data_type}: {error}") from None
+
+        # if missing / filling gaps then give warning
+        if coverage.missing and mpi_support.world_rank() == 0:
+            # snapshots filling the gaps
+            filled = "; ".join(
+                f"snapshot {n} by {' and '.join(str(m) for m in by)}" for n, by in coverage.filled_by.items()
+            )
+            # warning message: explain gaps + what snapshots fill gaps.
+            warning_str = (
+                f"{label}: the {data_type} of snapshots {coverage.missing} are missing. Filling the gaps with"
+                f" neighbouring snapshots: {filled}"
+            )
+            warnings.warn(warning_str, SnapshotGapWarning, stacklevel=stacklevel)
+
+        return np.asarray(coverage.snapshots, dtype=int)[::-1], dict(coverage.ranges)
+
+    def __warn_use_snapshots_gaps(self, shell_z, used):
+        """
+        Warn (SnapshotGapWarning) if the snapshots given leave parts of the shell unfilled.
+
+        Each snapshot fills only its own redshift range, so the gaps are not filled.
+
+        :param  shell_z:    minimum and maximum redshift of the lightcone shell [z_min, z_max]
+        :type   shell_z:    sequence of two floats
+        :param  used:       the snapshots given
+        :type   used:       sequence of int
+        """
+        used = set(int(n) for n in used)
+        unfilled = []
+        for n in self.simulation.snapshots_in_range(shell_z, range_tol=0.0):
+            lo, hi = self.simulation.snapshot_redshift_range(n)
+            lo, hi = max(lo, shell_z[0]), min(hi, shell_z[1])
+            if int(n) not in used and hi > lo:
+                unfilled.append(f"{lo:.4g} < z < {hi:.4g} (snapshot {int(n)})")
+        if unfilled and mpi_support.world_rank() == 0:
+            label = f"{self.simulation.box_res}/{self.simulation.name}"
+            warnings.warn(
+                (
+                    f"{label}: the snapshots given by use_snapshots leaves gaps for redshifts "
+                    f"{shell_z[0]} < z < {shell_z[1]}, which are not filled: {', '.join(unfilled)}"
+                ),
+                SnapshotGapWarning,
+                stacklevel=5,
+            )
+
+    def __snapshot_z_range(self, snapshot_number, z_ranges):
+        """
+        Returns the redshift range a snapshot fills, (z_min, z_max).
+
+        The range increases when a snpahot fills in for its neighbours.
+
+        :param  snapshot_number:    snapshot number
+        :type   snapshot_number:    int
+        :param  z_ranges:           the ranges of the snapshots filling in for missing ones, see _shell_snapshots
+        :type   z_ranges:           dict
+        """
+        if int(snapshot_number) in z_ranges:
+            return z_ranges[int(snapshot_number)]
+        return self.simulation.snapshot_redshift_range(snapshot_number)
+
+    def __snapshot_shell_z_range(self, snapshot_number, shell_z, z_ranges):
+        """
+        Returns the redshift range (z_min, z_max) of the lightcone that a snapshot covers.
+
+        :param  snapshot_number:    snapshot number
+        :type   snapshot_number:    int
+        :param  shell_z:            minimum and maximum redshift of the shell [z_min, z_max]
+        :type   shell_z:            sequence of two floats
+        :param  z_ranges:           the ranges of the snapshots filling in for missing ones, see _shell_snapshots
+        :type   z_ranges:           dict
+        """
+        # get snapshot redshift range
+        snapshot_z_range = self.__snapshot_z_range(snapshot_number, z_ranges)
+
+        # print out of the snapshot redshift info
+        snapshot_to_shell_str = (
+            f"\nsnapshot: {snapshot_number},\tz={self.simulation.snapshot_redshift(snapshot_number)} can fill redshifts"
+            f" {snapshot_z_range[0]:.4f} < z < {snapshot_z_range[1]:.4f}"
+        )
+        self._log(snapshot_to_shell_str, level=2)
+
+        return (max(snapshot_z_range[0], shell_z[0]), min(snapshot_z_range[1], shell_z[1]))
+
+    def __comoving_distance_to_scalefactor(self, r, cosmo=None):
+        """
+        Compute the scale factor of particles based on comoving distance from observer.
+
+        :param  r:      comoving distance from the observer [Mpc]
+        :type   r:      float, numpy.ndarray or unyt.array.unyt_array
+        :param  cosmo:  cosmology. If None, use the snapshot cosmology
+        :type   cosmo:  astropy.cosmology.w0waCDM
+        """
+        cosmo = self.cosmo if cosmo is None else as_astropy_cosmology(cosmo)
+
+        if self.interp_redshift_from_comoving_distance is None:
+            raise ValueError("interpolation function not defined")
+
+        r = sw_units.apply_expected_units(r, unyt.Mpc)  # place distance in terms of Mpc
+        a = 1.0 / (self.interp_redshift_from_comoving_distance(r.to_value("Mpc")) + 1.0)
+
+        return a
+
+    def __redshift_from_comoving_distance(self, shell_z, n_grid, method="fast"):
+        """
+        Define the interpolation function for the redshift at a given comoving distance over the redshift range.
+
+        :param  shell_z:    minimum and maximum redshift [z_min, z_max]
+        :type   shell_z:    sequence of two floats
+        :param  n_grid:     number of points in the interpolation grid
+        :type   n_grid:     int
+        :param  method:     'fast' or 'precise', see docstring for define_redshift_at_comoving_distance_function
+        :type   method:     str
+        """
+        zmin = shell_z[0] - 0.01 if shell_z[0] > 0.01 else shell_z[0]
+        zmax = shell_z[1] + 0.01
+        self.interp_redshift_from_comoving_distance = define_redshift_at_comoving_distance_function(
+            self.cosmo, zmin, zmax, n_grid, method=method
+        )
 
     def __check_simulation_directory(self):
         """Raise FileNotFoundError if the simulation's directory doesn't exist (on disk, or remotely)."""
@@ -1790,132 +2095,241 @@ class SnapshotLightcone:
                 )
             )
 
-    def __warn_use_snapshots_gaps(self, shell_z, used):
+    #### Snapshot files and cell metadata ############################################################################
+
+    def _open_snapshot_file(self, snap_nr, file_nr):
         """
-        Warn (SnapshotGapWarning) if the snapshots given leave parts of the shell unfilled.
+        Returns a snapshot file, open for reading.
 
-        Each snapshot fills only its own redshift range, so the gaps are not filled.
+        Every snapshot file is opened here, for its cell metadata or its particles: on disk, or with hdfstream if the
+        simulation is remote (Simulation.remote).
 
-        :param  shell_z:    minimum and maximum redshift of the lightcone shell [z_min, z_max]
-        :type   shell_z:    sequence of two floats
-        :param  used:       the snapshots given
-        :type   used:       sequence of int
+        :param  snap_nr:    snapshot number
+        :type   snap_nr:    int
+        :param  file_nr:    number of the file of the snapshot
+        :type   file_nr:    int
         """
-        used = set(int(n) for n in used)
-        unfilled = []
-        for n in self.simulation.snapshots_in_range(shell_z, range_tol=0.0):
-            lo, hi = self.simulation.snapshot_redshift_range(n)
-            lo, hi = max(lo, shell_z[0]), min(hi, shell_z[1])
-            if int(n) not in used and hi > lo:
-                unfilled.append(f"{lo:.4g} < z < {hi:.4g} (snapshot {int(n)})")
-        if unfilled and mpi_support.world_rank() == 0:
-            label = f"{self.simulation.box_res}/{self.simulation.name}"
-            warnings.warn(
-                (
-                    f"{label}: the snapshots given by use_snapshots leaves gaps for redshifts "
-                    f"{shell_z[0]} < z < {shell_z[1]}, which are not filled: {', '.join(unfilled)}"
-                ),
-                SnapshotGapWarning,
-                stacklevel=5,
-            )
+        return hdf5stream_reader.open_file(self.simulation.snapshot_file(snap_nr, file_nr), self.simulation.remote)
 
-    def _log(self, m, level=1, every_rank=False, show_time_date=False):
+    def _set_unit_registry(self, unit_metadata):
         """
-        Print a message if self.verbose is at least the given level.
+        Make the lightcone's unit registry from a snapshot's unit metadata.
 
-        The message is printed by MPI rank 0 only, unless every_rank is True.
-
-        :param  m:                  message to print
-        :type   m:                  str
-        :param  level:              1 for a summary, 2 for details
-        :type   level:              int
-        :param  every_rank:         If True, print the message from every MPI rank, prefixed with its rank
-        :type   every_rank:         bool
-        :param  show_time_date:     If True, prefix the message with the current time
-        :type   show_time_date:     bool
+        :param  unit_metadata:  the snapshot's unit metadata, e.g. the cell metadata's "unit_metadata"
+        :type   unit_metadata:  dict
         """
-        if self.verbose < level:
-            return
-        if every_rank:
-            rank_message(self._log_rank, m)
-        else:
-            message(self._log_rank, m, show_time_date=show_time_date)
+        if self.unit_registry is None:
+            self.unit_registry = sw_units.unit_registry_from_metadata(unit_metadata)
 
-    def _log_coord_ranges(self, title, coords, indent=2):
+    def __get_cell_data(self, snap_nr):
         """
-        Print the minimum and maximum of the coordinates along each axis, if self.verbose == 2.
+        Read the cell metadata of a snapshot.
 
-        :param  title:  line printed before the coordinate ranges
-        :type   title:  str
-        :param  coords: coordinates, shape (N, 3)
-        :type   coords: numpy.ndarray or unyt.array.unyt_array
-        :param  indent: number of tabs to indent each line by
-        :type   indent: int
+        IMPORTANT: ALL CELL METADATA IS IN SNAPSHOT UNITS
+
+        Returns a dict of the number of cells, cell size, cell centres, box size, number of files, the file, offsets
+        and lengths of each cell per particle type, and the snapshot's unit metadata.
+
+        :param  snap_nr:    snapshot number
+        :type   snap_nr:    int
         """
-        if self.verbose >= 2:
-            message(self._log_rank, f"\t{title}:")
-            print_coord_ranges(coords, indent=indent, rank=self._log_rank)
+        cell_data = {}
 
-    def __log_snapshot_shell(self, snapshot_number, snap_shell_z_range, target):
+        with self._open_snapshot_file(snap_nr, 0) as f:
+            # IMPORTANT: CELL METADATA IS IN SNAPSHOT UNITS
+            # The cell sizes, cell centres and box size are in the snapshot's length unit.
+            # The same as the particle coordinates.
+            # Therefore, cells have the same units as coords before they are converted to Mpc exactly and points on the
+            # faces of cells and the snapshot box stay on them when the snapshot is re-oriented
+
+            # the snapshot's units, also for its particles (see _set_unit_registry)
+            cell_data["unit_metadata"] = sw_units.snapshot_unit_metadata(f)
+            snap_length_registry = sw_units.unit_registry_from_metadata(cell_data["unit_metadata"])
+
+            def snap_length(values):
+                return unyt.unyt_array(values, "snap_length", registry=snap_length_registry)
+
+            cell_data["nr_cells"] = f["/Cells/Meta-data"].attrs["nr_cells"][0]  # total number of cells
+            cell_data["nr_cells_axis"] = f["/Cells/Meta-data"].attrs["dimension"][:]  # number of cells per axes
+            cell_data["cell_size"] = snap_length(f["/Cells/Meta-data"].attrs["size"])  # side length of cell
+            cell_data["cell_centres"] = snap_length(f["/Cells/Centres"][:, :])  # centre of each cell in snapshot coords
+            cell_data["snap_boxsize"] = snap_length(f["Header"].attrs["BoxSize"])  # box sidelength
+            cell_data["nr_files"] = f["Header"].attrs["NumFilesPerSnapshot"][0]  # num of subfiles
+
+            cells_in_file_dict = {}
+            snap_offsets = {}
+            snap_lengths = {}
+
+            for ptype_i in range(7):
+                if f["Header"].attrs["NumPart_Total"][ptype_i] > 0:
+                    cells_in_file_dict[f"PartType{ptype_i}"] = f[f"Cells/Files/PartType{ptype_i}"][...]
+
+                    snap_offsets[f"PartType{ptype_i}"] = f[f"/Cells/OffsetsInFile/PartType{ptype_i}"][...]
+                    snap_lengths[f"PartType{ptype_i}"] = f[f"/Cells/Counts/PartType{ptype_i}"][...]
+
+                    assert snap_offsets[f"PartType{ptype_i}"].shape == snap_lengths[f"PartType{ptype_i}"].shape
+                    assert np.shape(snap_offsets[f"PartType{ptype_i}"])[0] == np.shape(cell_data["cell_centres"])[0]
+
+            cell_data["cells_in_file"] = cells_in_file_dict
+            cell_data["offsets"] = snap_offsets
+            cell_data["lengths"] = snap_lengths
+
+        return cell_data
+
+    def __read_cell_ranges(self, infile, ptype, prop, starts, lengths):
         """
-        Print the redshift and comoving distance range a snapshot populates, if self.verbose == 2.
+        Returns one property of the particles in ranges of rows of an open snapshot file, as a unyt array in the
+        snapshot's units (without the expansion factor of comoving properties).
 
-        :param  snapshot_number:    snapshot number
-        :type   snapshot_number:    int
-        :param  snap_shell_z_range: redshift range of the shell populated by the snapshot [z_min, z_max]
-        :type   snap_shell_z_range: tuple
-        :param  target:               what is added, e.g. "particles" or "halos"
-        :type   target:               str
+        :param  infile:     the open snapshot file
+        :type   infile:     h5py.File
+        :param  ptype:      particle type, e.g. "PartType1"
+        :type   ptype:      str
+        :param  prop:       the property, e.g. "Coordinates"
+        :type   prop:       str
+        :param  starts:     first row of each range, e.g. of each set of adjacent cells
+        :type   starts:     numpy.ndarray
+        :param  lengths:    number of rows of each range
+        :type   lengths:    numpy.ndarray
         """
-        if self.verbose < 2:
-            return
+        if prop not in infile[ptype]:
+            raise ValueError(f"{prop} not found")
 
-        # give read out of max beam diameter for snapshots redshift range in shell
-        r_shell = unyt.unyt_array.from_astropy(self.cosmo.comoving_distance(snap_shell_z_range)).to_value("Mpc")
-        self._log(
-            (
-                f"\tadd {target} to lightcone at {snap_shell_z_range[0]:.4f} < z < {snap_shell_z_range[1]:.4f} ("
-                f"{r_shell[0]:.4f} - {r_shell[1]:.4f} [Mpc])"
-            ),
-            level=2,
+        dataset = infile[ptype][prop]
+
+        values = hdf5stream_reader.read_slices(
+            dataset, starts, lengths, np.int64 if prop == "ParticleIDs" else None, cap=self._request_cap
         )
 
-    def __log_observer(self, position, corner, shift, nr_cells_axis, boxsize):
+        units = sw_units.units_from_attributes(dict(dataset.attrs), self.unit_registry)
+        values = unyt.unyt_array(values, units)
+
+        # remote scale factor symbol from units
+        values = sw_units.drop_a_from_comoving_property(values)
+
+        return values
+
+    def _cell_data(self, snap_nr, cache):
         """
-        Print the cell corner the observer was placed at, and warn if the position was outside the snapshot box.
+        Returns a dict with the cell metadata of a snapshot (__get_cell_data), read once and kept in the cache.
 
-        :param  position:       the observer position given [Mpc]
-        :type   position:       numpy.ndarray
-        :param  corner:         the nearest cell corner [Mpc]
-        :type   corner:         numpy.ndarray
-        :param  shift:          the periodic shift [cells] of every tile
-        :type   shift:          numpy.ndarray
-        :param  nr_cells_axis:  number of cells along each axis
-        :type   nr_cells_axis:  numpy.ndarray
-        :param  boxsize:        side length [Mpc] of the box along each axis
-        :type   boxsize:        numpy.ndarray
+        :param  snap_nr:    snapshot number
+        :type   snap_nr:    int
+        :param  cache:      the cell metadata kept, {snapshot number: cell metadata}, e.g. ShellRead.cell_data
+        :type   cache:      dict
         """
-        position = np.asarray(position, dtype=np.float64)
+        snap_nr = int(snap_nr)
+        if snap_nr not in cache:
+            cache[snap_nr] = self.__get_cell_data(snap_nr)
+        return cache[snap_nr]
 
-        if np.any(position < 0.0) or np.any(position >= boxsize):
-            warnings.warn(
-                f"observer_position: {tuple(float(x) for x in position)} [Mpc] is outside the snapshot box "
-                f"[0, {float(np.max(boxsize)):g}) [Mpc]: the nearest cell corner is used",
-                stacklevel=4,
-            )
+    def _keep_cell_data(self, snapshots):
+        """
+        Returns the lightcone's cell metadata cache, keeping only the snapshots given.
 
-        def coords(values):
-            return ", ".join(f"{float(x):.4f}" for x in values)
+        Each gather step keeps the cell metadata of its shell's snapshots that is already cached and drops the rest.
+        The cache never holds more than one shell's snapshots.
 
-        cell_size = boxsize / nr_cells_axis
-        self._log(
-            (
-                f"Observer: requested ({coords(position)}) [Mpc], placed at the nearest cell corner ({coords(corner)}) "
-                f"[Mpc] (cell size {float(np.max(cell_size)):g} [Mpc], {int(np.max(nr_cells_axis))} cells per axis).\nA"
-                f" periodic shift of ({', '.join(str(int(k)) for k in shift)}) cells added to every tile"
-            ),
-            level=1,
-        )
+        :param  snapshots:  the snapshot numbers of the shell being gathered
+        :type   snapshots:  iterable of int
+        """
+        keep = {int(n) for n in snapshots}
+        for snap_nr in [n for n in self._cell_cache if n not in keep]:
+            del self._cell_cache[snap_nr]
+        return self._cell_cache
+
+    def __broadcast_cell_data(self, snapshots, cache, comm):
+        """
+        Read the cell metadata of the snapshots on rank 0 only and give it to every rank, adding it to the cache.
+
+        :param  snapshots:  snapshot numbers
+        :type   snapshots:  sequence of int
+        :param  cache:      the cell metadata kept, {snapshot number: cell metadata}, filled in place
+        :type   cache:      dict
+        :param  comm:       MPI communicator
+        :type   comm:       mpi4py.MPI.Comm
+        """
+        missing_here = [int(n) for n in snapshots if int(n) not in cache]
+        missing = sorted({n for rank_missing in comm.allgather(missing_here) for n in rank_missing})
+
+        if not missing:
+            return
+
+        data, error, failure = None, None, None
+
+        if comm.Get_rank() == 0:
+            try:
+                data = {snap_nr: self._cell_data(snap_nr, cache) for snap_nr in missing}
+            except Exception as exc:  # raised again below, on every rank
+                failure = exc
+                error = f"{type(exc).__name__}: {exc}"
+        data, error = comm.bcast((data, error), root=0)
+
+        if failure is not None:
+            raise failure
+
+        if error is not None:
+            raise RuntimeError(f"rank 0 could not read the cell metadata of snapshots {missing}: {error}")
+
+        cache.update(data)
+
+    @staticmethod
+    def _with_required_properties(ptype, property_names):
+        """
+        Returns the properties to read: ParticleIDs, Coordinates and SmoothingLengths (except for dark matter).
+
+        :param  ptype:          particle type, e.g. "PartType1"
+        :type   ptype:          str
+        :param  property_names: particle properties asked for
+        :type   property_names: list
+        """
+        property_names = list(property_names)
+        needed = ["ParticleIDs", "Coordinates"] + ([] if ptype == "PartType1" else ["SmoothingLengths"])
+        return property_names + [name for name in needed if name not in property_names]
+
+    @staticmethod
+    def _cell_batches(lengths, max_particles_per_read=None):
+        """
+        Returns the cells split, in order, into batches of at most max_particles_per_read particles.
+
+        The batches are a list of index arrays into lengths. A cell is never split: a cell with more particles than
+        the limit is a batch on its own.
+
+        :param  lengths:                number of particles of each cell, in file order
+        :type   lengths:                numpy.ndarray
+        :param  max_particles_per_read: largest number of particles in a batch. If None, one batch of all the cells
+        :type   max_particles_per_read: int
+        """
+        lengths = np.asarray(lengths, dtype=np.int64)
+        if max_particles_per_read is None or len(lengths) == 0:
+            return [np.arange(len(lengths))]
+        if max_particles_per_read < 1:
+            raise ValueError(f"max_particles_per_read must be at least 1, not {max_particles_per_read}")
+        batches, first, in_batch = [], 0, 0
+        for cell, length in enumerate(lengths):
+            if in_batch > 0 and in_batch + length > max_particles_per_read:
+                batches.append(np.arange(first, cell))
+                first, in_batch = cell, 0
+            in_batch += length
+        batches.append(np.arange(first, len(lengths)))
+        return batches
+
+    @staticmethod
+    def _needed_cells(plan, uses=None):
+        """
+        Returns the positions in the plan of the cells needed (all if None) in file order.
+
+        :param  plan:   the file's plan
+        :type   plan:   FilePlan
+        :param  uses:   the uses (TileUse). If None, all of the plan's
+        :type   uses:   list
+        """
+        uses = plan.uses if uses is None else uses
+        if not uses:
+            return np.zeros(0, dtype=np.int64)
+        return np.unique(np.concatenate([use.cells for use in uses]))
+
+    #### Tiles, orientations and coordinate transforms ###############################################################
 
     def _snapshot_tile_idx(self, snap_shell_z_range, cell_data):
         """
@@ -1937,6 +2351,78 @@ class SnapshotLightcone:
             return self._split_tiles_into_spherical_layers(tiles, snap_shell_z_range, boxsize)
 
         return [(tile, snap_shell_z_range[0], snap_shell_z_range[1]) for tile in tiles]
+
+    def __cells_in_tile(self, cell_data, tile, z_sub_min, z_sub_max):
+        """
+        Identify the snapshot cells within a tile.
+
+        Find the cells of the current snapshot (after the snapshot is moved into the lightcones tile) that overlap the
+        tile's part of the lightcone.
+        The cell centres are tested with a buffer of one cell length, so every point of the snapshot inside
+        the shell is in one of the cells found.
+
+        Returns the indices of the cells, into the snapshot's cell metadata.
+
+        :param  cell_data:          cell metadata of the snapshot
+        :type   cell_data:          dict
+        :param  tile:               periodic replica tile index
+        :type   tile:               tuple
+        :param  z_sub_min:          minimum redshift of the tile's part of the shell
+        :type   z_sub_min:          float
+        :param  z_sub_max:          maximum redshift of the tile's part of the shell
+        :type   z_sub_max:          float
+        """
+        # read in the instructions for how to reconstruct the snapshot box
+        snapshot_rotation_angles, snapshot_rotation_reflections, snapshot_periodic_shifts = (
+            self._snapshot_reorientation(tile)
+        )
+        orientation_str = (
+            f"\ttile {tile}, layer {self._orientation_layer(tile)}\n\t\trotation: "
+            f"{np.asarray(snapshot_rotation_angles).tolist()} [deg], reflection: "
+            f"{np.asarray(snapshot_rotation_reflections).tolist()}, periodic shift: "
+            f"{np.asarray(snapshot_periodic_shifts).tolist()}"
+        )
+        self._log(orientation_str, level=2)
+
+        # array to update with the new lightcone coordinates
+        repositioned_cell_centres = np.empty(np.shape(cell_data["cell_centres"]))
+
+        # transform coordinates from snapshot to lightcone frame
+        __ = self._transform_snapshot_coordinates(
+            coords=cell_data["cell_centres"].to_value("Mpc"),  # convert to Mpc when doing re-orientation
+            rot_angles=snapshot_rotation_angles,
+            reflections=snapshot_rotation_reflections,
+            periodic_cell_shift=snapshot_periodic_shifts,
+            cell_data=cell_data,
+            order="xyz",
+            degrees=True,
+            out=repositioned_cell_centres,
+            inplace=False,
+        )
+
+        # move tile to position in lattice
+        repositioned_cell_centres += self.get_snapshot_reposition_coords(
+            tile, cell_data["snap_boxsize"].to_value("Mpc")
+        )
+
+        # check that some part of the cells is in the lightcone
+        beam_idx, __ = self._in_shell(
+            coords=repositioned_cell_centres,
+            z_min=z_sub_min,
+            z_max=z_sub_max,
+            buffer_length=cell_data["cell_size"][0].to_value("Mpc"),
+            buffer_shape="cube",
+            return_bool=False,
+        )
+
+        # give printout of number of cells in the lightcone for the tile
+        self._log(f"\t\t{np.shape(beam_idx)[0]} cells in the lightcone", level=2)
+
+        # give range of cell centres on each axis
+        if len(beam_idx) > 0:
+            self._log_coord_ranges("\tcell centres in the lightcone", repositioned_cell_centres[beam_idx, :], indent=3)
+
+        return beam_idx
 
     def _split_tiles_into_spherical_layers(self, tiles, snap_shell_z_range, boxsize):
         """
@@ -2139,6 +2625,24 @@ class SnapshotLightcone:
 
         return wrapped_cell_shift.astype(np.float64) * cell_sidelength
 
+    def _transform_snapshot_vectors(self, vectors, tile):
+        """
+        Re-orient vector snapshot properties (e.g., particle velocities) the same as the coordinates by applying the
+        the tile's reflection and quarter turns, without its periodic shift or offset.
+
+        Returns the re-oriented vectors
+
+        :param  vectors:    vectors in the snapshot's frame, shape (N, 3)
+        :type   vectors:    numpy.ndarray
+        :param  tile:       the box tile, as in _snapshot_reorientation
+        :type   tile:       tuple
+        """
+        rot_angles, reflections, _ = self._snapshot_reorientation(tile)
+        vectors = np.asarray(vectors)
+        return box_structure.rotate_coords_cartesian(
+            vectors, rot_angles, reflections=reflections, order="xyz", degrees=True
+        ).astype(vectors.dtype, copy=False)
+
     def _transform_snapshot_coordinates(
         self,
         coords,
@@ -2201,38 +2705,70 @@ class SnapshotLightcone:
             inplace=inplace,
         )
 
-    def _transform_snapshot_vectors(self, vectors, tile):
+    def _to_lightcone(self, coords, tile, cell_data):
         """
-        Re-orient vector snapshot properties (e.g., particle velocities) the same as the coordinates by applying the
-        the tile's reflection and quarter turns, without its periodic shift or offset.
+        Move coordinates from the snapshot box into a tile of the lightcone, as the particles and haloes are moved.
 
-        Returns the re-oriented vectors
+        Returns the lightcone coordinates [Mpc].
 
-        :param  vectors:    vectors in the snapshot's frame, shape (N, 3)
-        :type   vectors:    numpy.ndarray
-        :param  tile:       the box tile, as in _snapshot_reorientation
+        :param  coords:     comoving coordinates in the snapshot box [Mpc]
+        :type   coords:     numpy.ndarray
+        :param  tile:       periodic replica tile index
         :type   tile:       tuple
+        :param  cell_data:  cell metadata of the snapshot, for its box and cells
+        :type   cell_data:  dict
         """
-        rot_angles, reflections, _ = self._snapshot_reorientation(tile)
-        vectors = np.asarray(vectors)
-        return box_structure.rotate_coords_cartesian(
-            vectors, rot_angles, reflections=reflections, order="xyz", degrees=True
-        ).astype(vectors.dtype, copy=False)
+        rot_angles, reflections, periodic_shift = self._snapshot_reorientation(tile)
+        oriented = self._transform_snapshot_coordinates(
+            coords,
+            rot_angles,
+            cell_data,
+            reflections=reflections,
+            periodic_cell_shift=periodic_shift,
+            order="xyz",
+            degrees=True,
+            inplace=False,
+        )
+        return oriented + self.get_snapshot_reposition_coords(tile, cell_data["snap_boxsize"].to_value("Mpc"))
 
-    def _validate_ang_radius_deg(self, ang_radius_deg):
+    def __select_particles_in_shell(self, coords, zmin, zmax, method="exact", r_tol=2 * unyt.Mpc):
         """
-        Check the angular radius given to the subclasses particle and halo placement methods.
+        Select the particles inside the lightcone shell.
 
-        Each subclass overrides this for their corresponding geometry.
-        SnapshotBeam: requires a radius and places an upper bound on ang_radius_deg
-        SnapshotSquareBeam: the radius of the circle through its corners, set from its side length
-        SnapshotAllSky: this doesn't need validating and ang_radius_deg is None
+        Returns a tuple of (indices inside the shell, indices outside the shell).
 
-        :param  ang_radius_deg: angular radius [deg] of the beam
-        :type   ang_radius_deg: float
+        :param  coords:         comoving lightcone coordinates [Mpc], shape (N, 3)
+        :type   coords:         numpy.ndarray
+        :param  zmin:           minimum redshift of the shell
+        :type   zmin:           float
+        :param  zmax:           maximum redshift of the shell
+        :type   zmax:           float
+        :param  method:         'exact', no buffer. 'approx', extend the shell by r_tol. 'all', keep every particle
+        :type   method:         str
+        :param  r_tol:          buffer distance used with the 'approx' method (units of Mpc or equivalent)
+        :type   r_tol:          float or unyt.array.unyt_quantity
         """
-        # place holder for full-sky, only needed for beam and then it uses to sub-classes own method
-        pass
+        if method == "approx":
+            buffer_length = sw_units.apply_expected_units(r_tol, unyt.Mpc).to_value("Mpc")
+            buffer_shape = "sphere"
+
+        elif method == "exact":
+            buffer_length = sw_units.apply_expected_units(0.0, unyt.Mpc).to_value("Mpc")
+            buffer_shape = "sphere"
+
+        elif method == "all":
+            assert np.ndim(coords) == 2
+            assert np.shape(coords)[-1] == 3
+            return (np.arange(np.shape(coords)[0]), None)
+
+        return self._in_shell(
+            coords,
+            z_min=zmin,
+            z_max=zmax,
+            buffer_length=buffer_length,
+            buffer_shape=buffer_shape,
+            return_bool=False,
+        )
 
     def _attach_expansion_factors(self, particle_data):
         """
@@ -2257,6 +2793,8 @@ class SnapshotLightcone:
         # determine scale factor of particles in the beam
         particle_data["ExpansionFactors"] = unyt.unyt_array(np.zeros(npart_in_beam), units=unyt.dimensionless)
         particle_data["ExpansionFactors"][:] = self.__comoving_distance_to_scalefactor(r_comoving) * unyt.dimensionless
+
+    #### Particles: gather, read and place ###########################################################################
 
     def _gather_files_for_ptype(self, particle_type, shell_z, use_snapshots=None, comm=None):
         """
@@ -2342,6 +2880,107 @@ class SnapshotLightcone:
             )
         return shell
 
+    def __gather_cells_and_tiles(self, shell, snapshot_number):
+        """
+        Find the cells and files of a snapshot, for every tile, that fall within the lightcone shell.
+
+        Use the file plan to add the snapshot's pieces (snapshot number, tile) and cells to the ShellRead.
+
+        :param  shell:              the shell being gathered
+        :type   shell:              ShellRead
+        :param  snapshot_number:    snapshot number
+        :type   snapshot_number:    int
+        """
+        # read in snapshot redshift range in the lightcone and cell metadata.
+        snap_shell_z_range = self.__snapshot_shell_z_range(snapshot_number, shell.shell_z, shell.z_ranges)
+        cell_data = self._cell_data(snapshot_number, shell.cell_data)
+
+        # give read out of max beam diameter for snapshots redshift range in shell
+        self.__log_snapshot_shell(snapshot_number, snap_shell_z_range, "particles")
+
+        # a snapshot can have no particles of a type, e.g. no stars at high redshift: its tiles are filled with none
+        ptype = shell.ptype
+        has_ptype = ptype in cell_data["cells_in_file"]
+        if not has_ptype:
+            self._log(f"\tno {ptype} particles in snapshot {snapshot_number}", level=2)
+
+        #  for its plan each file uses, {file number: [(tile, z range, cells of the tile in the file), ...]}
+        uses_of_file = {}
+
+        # iterate through tiles pieces and add transverse tiles when the beam's diameter exceeds one box sidelength.
+        for tile, z_sub_min, z_sub_max in self._snapshot_tile_idx(snap_shell_z_range, cell_data):
+            # the cells of the snapshot in the tile's part of the shell
+            beam_idx = self.__cells_in_tile(cell_data, tile, z_sub_min, z_sub_max)
+            shell.tile_cells[(snapshot_number, tile)] = np.asarray(beam_idx, dtype=np.int32)
+
+            # the snapshot's full shell range for the tile, so the read step uses the same (wider) radial bound
+            shell.pieces.append(SnapshotReadRecord(snapshot_number, tile, (z_sub_min, z_sub_max)))
+
+            # check for no particles in file
+            if not has_ptype:
+                continue
+
+            # one file to read per file holding particles of the cells, i.e. use unique file numbers
+            files_of_cells = cell_data["cells_in_file"][ptype][beam_idx]  # all files to read
+            for file_nr in np.unique(files_of_cells):  # iterate through unique files only
+                infile_cell_idx = beam_idx[files_of_cells == file_nr]
+                lengths = cell_data["lengths"][ptype][infile_cell_idx]  # numb of particles in cells to read per file
+                if np.sum(lengths) == 0:  # no particles in the cells
+                    continue
+
+                uses_of_file.setdefault(int(file_nr), []).append((tile, (z_sub_min, z_sub_max), infile_cell_idx))
+
+        # each file needs a plan for how to use the cells for all the tiles they are found in
+        # make plans in order of the file numbers
+        for file_nr in sorted(uses_of_file):
+            shell.plans.append(
+                _make_file_plan(
+                    snapshot_number,
+                    file_nr,
+                    uses_of_file[file_nr],
+                    cell_data["offsets"][ptype],
+                    cell_data["lengths"][ptype],
+                )
+            )
+
+    def __file_and_uses(self, file_number, particle_type, tile):
+        """
+        Returns the shell gathered, the plan of one of its files, the uses to place (None for all) and the tile as a
+        tuple (or None), checking that gather_files found that particle type and, if given, the tile.
+
+        :param  file_number:    index of the files found by gather_files
+        :type   file_number:    int
+        :param  particle_type:  particle type being placed, e.g. "PartType1"
+        :type   particle_type:  str
+        :param  tile:           (nx, ny, nz) or (nx, ny, nz, layer), or None for every tile that uses the file
+        :type   tile:           tuple
+        """
+        # read data from the last lightcone shell gathered
+        shell = self.last_shell
+
+        # sanity check files have been gathered and particle types have been found
+        if not isinstance(shell, ShellRead):
+            raise ValueError("must call gather_files before place_file_in_shell")
+
+        if particle_type != shell.ptype:
+            raise ValueError(f"gather_files found the files of {shell.ptype}, not {particle_type}")
+
+        # get property names and populate lightcone
+
+        plan = shell.plans[file_number]
+        if tile is None:
+            return shell, plan, None, None
+        tile = tuple(int(i) for i in tile)
+        uses = [use for use in plan.uses if use.tile == tile or use.tile[: len(tile)] == tile]
+
+        if not uses:
+            shell_tiles = sorted({piece.tile for piece in shell.pieces})
+
+            if not any(piece_tile[: len(tile)] == tile for piece_tile in shell_tiles):
+                raise ValueError(f"tile {tile} is not in the shell; its tiles are {shell_tiles}")
+
+        return shell, plan, uses, tile
+
     def __populate_lightcone_with_ptype(
         self,
         particle_type,
@@ -2406,164 +3045,6 @@ class SnapshotLightcone:
             raise ValueError("method not recognised, comm is not None or a recognised MPI communicator")
 
         return particle_data
-
-    def __snapshot_shell_z_range(self, snapshot_number, shell_z, z_ranges):
-        """
-        Returns the redshift range (z_min, z_max) of the lightcone that a snapshot covers.
-
-        :param  snapshot_number:    snapshot number
-        :type   snapshot_number:    int
-        :param  shell_z:            minimum and maximum redshift of the shell [z_min, z_max]
-        :type   shell_z:            sequence of two floats
-        :param  z_ranges:           the ranges of the snapshots filling in for missing ones, see _shell_snapshots
-        :type   z_ranges:           dict
-        """
-        # get snapshot redshift range
-        snapshot_z_range = self.__snapshot_z_range(snapshot_number, z_ranges)
-
-        # print out of the snapshot redshift info
-        snapshot_to_shell_str = (
-            f"\nsnapshot: {snapshot_number},\tz={self.simulation.snapshot_redshift(snapshot_number)} can fill redshifts"
-            f" {snapshot_z_range[0]:.4f} < z < {snapshot_z_range[1]:.4f}"
-        )
-        self._log(snapshot_to_shell_str, level=2)
-
-        return (max(snapshot_z_range[0], shell_z[0]), min(snapshot_z_range[1], shell_z[1]))
-
-    def __gather_cells_and_tiles(self, shell, snapshot_number):
-        """
-        Find the cells and files of a snapshot, for every tile, that fall within the lightcone shell.
-
-        Use the file plan to add the snapshot's pieces (snapshot number, tile) and cells to the ShellRead.
-
-        :param  shell:              the shell being gathered
-        :type   shell:              ShellRead
-        :param  snapshot_number:    snapshot number
-        :type   snapshot_number:    int
-        """
-        # read in snapshot redshift range in the lightcone and cell metadata.
-        snap_shell_z_range = self.__snapshot_shell_z_range(snapshot_number, shell.shell_z, shell.z_ranges)
-        cell_data = self._cell_data(snapshot_number, shell.cell_data)
-
-        # give read out of max beam diameter for snapshots redshift range in shell
-        self.__log_snapshot_shell(snapshot_number, snap_shell_z_range, "particles")
-
-        # a snapshot can have no particles of a type, e.g. no stars at high redshift: its tiles are filled with none
-        ptype = shell.ptype
-        has_ptype = ptype in cell_data["cells_in_file"]
-        if not has_ptype:
-            self._log(f"\tno {ptype} particles in snapshot {snapshot_number}", level=2)
-
-        #  for its plan each file uses, {file number: [(tile, z range, cells of the tile in the file), ...]}
-        uses_of_file = {}
-
-        # iterate through tiles pieces and add transverse tiles when the beam's diameter exceeds one box sidelength.
-        for tile, z_sub_min, z_sub_max in self._snapshot_tile_idx(snap_shell_z_range, cell_data):
-            # the cells of the snapshot in the tile's part of the shell
-            beam_idx = self.__cells_in_tile(cell_data, tile, z_sub_min, z_sub_max)
-            shell.tile_cells[(snapshot_number, tile)] = np.asarray(beam_idx, dtype=np.int32)
-
-            # the snapshot's full shell range for the tile, so the read step uses the same (wider) radial bound
-            shell.pieces.append(SnapshotReadRecord(snapshot_number, tile, (z_sub_min, z_sub_max)))
-
-            # check for no particles in file
-            if not has_ptype:
-                continue
-
-            # one file to read per file holding particles of the cells, i.e. use unique file numbers
-            files_of_cells = cell_data["cells_in_file"][ptype][beam_idx]  # all files to read
-            for file_nr in np.unique(files_of_cells):  # iterate through unique files only
-                infile_cell_idx = beam_idx[files_of_cells == file_nr]
-                lengths = cell_data["lengths"][ptype][infile_cell_idx]  # numb of particles in cells to read per file
-                if np.sum(lengths) == 0:  # no particles in the cells
-                    continue
-
-                uses_of_file.setdefault(int(file_nr), []).append((tile, (z_sub_min, z_sub_max), infile_cell_idx))
-
-        # each file needs a plan for how to use the cells for all the tiles they are found in
-        # make plans in order of the file numbers
-        for file_nr in sorted(uses_of_file):
-            shell.plans.append(
-                _make_file_plan(
-                    snapshot_number,
-                    file_nr,
-                    uses_of_file[file_nr],
-                    cell_data["offsets"][ptype],
-                    cell_data["lengths"][ptype],
-                )
-            )
-
-    def __cells_in_tile(self, cell_data, tile, z_sub_min, z_sub_max):
-        """
-        Identify the snapshot cells within a tile.
-
-        Find the cells of the current snapshot (after the snapshot is moved into the lightcones tile) that overlap the
-        tile's part of the lightcone.
-        The cell centres are tested with a buffer of one cell length, so every point of the snapshot inside
-        the shell is in one of the cells found.
-
-        Returns the indices of the cells, into the snapshot's cell metadata.
-
-        :param  cell_data:          cell metadata of the snapshot
-        :type   cell_data:          dict
-        :param  tile:               periodic replica tile index
-        :type   tile:               tuple
-        :param  z_sub_min:          minimum redshift of the tile's part of the shell
-        :type   z_sub_min:          float
-        :param  z_sub_max:          maximum redshift of the tile's part of the shell
-        :type   z_sub_max:          float
-        """
-        # read in the instructions for how to reconstruct the snapshot box
-        snapshot_rotation_angles, snapshot_rotation_reflections, snapshot_periodic_shifts = (
-            self._snapshot_reorientation(tile)
-        )
-        orientation_str = (
-            f"\ttile {tile}, layer {self._orientation_layer(tile)}\n\t\trotation: "
-            f"{np.asarray(snapshot_rotation_angles).tolist()} [deg], reflection: "
-            f"{np.asarray(snapshot_rotation_reflections).tolist()}, periodic shift: "
-            f"{np.asarray(snapshot_periodic_shifts).tolist()}"
-        )
-        self._log(orientation_str, level=2)
-
-        # array to update with the new lightcone coordinates
-        repositioned_cell_centres = np.empty(np.shape(cell_data["cell_centres"]))
-
-        # transform coordinates from snapshot to lightcone frame
-        __ = self._transform_snapshot_coordinates(
-            coords=cell_data["cell_centres"].to_value("Mpc"),  # convert to Mpc when doing re-orientation
-            rot_angles=snapshot_rotation_angles,
-            reflections=snapshot_rotation_reflections,
-            periodic_cell_shift=snapshot_periodic_shifts,
-            cell_data=cell_data,
-            order="xyz",
-            degrees=True,
-            out=repositioned_cell_centres,
-            inplace=False,
-        )
-
-        # move tile to position in lattice
-        repositioned_cell_centres += self.get_snapshot_reposition_coords(
-            tile, cell_data["snap_boxsize"].to_value("Mpc")
-        )
-
-        # check that some part of the cells is in the lightcone
-        beam_idx, __ = self._in_shell(
-            coords=repositioned_cell_centres,
-            z_min=z_sub_min,
-            z_max=z_sub_max,
-            buffer_length=cell_data["cell_size"][0].to_value("Mpc"),
-            buffer_shape="cube",
-            return_bool=False,
-        )
-
-        # give printout of number of cells in the lightcone for the tile
-        self._log(f"\t\t{np.shape(beam_idx)[0]} cells in the lightcone", level=2)
-
-        # give range of cell centres on each axis
-        if len(beam_idx) > 0:
-            self._log_coord_ranges("\tcell centres in the lightcone", repositioned_cell_centres[beam_idx, :], indent=3)
-
-        return beam_idx
 
     def __iter_file_pieces(self, shell, plan, property_names, uses=None, max_particles_per_read=None):
         """
@@ -2645,10 +3126,46 @@ class SnapshotLightcone:
                     )
                 del other, placed
 
+    def __fill_missing_particle_data(self, shell, particle_data, property_names, comm):
+        """
+        Fill in a correct zero-length unyt_array for a rank assigned zero files.
+
+        Usse each property's dtype + units from a rank that did read something, with the units of the shell's snapshots
+        (every rank has their cell metadata).
+
+        Note: SnapshotNumber is always included in particle properties.
+
+        :param  shell:          the shell placed
+        :type   shell:          ShellRead
+        :param  particle_data:  the particles this rank placed, filled in place
+        :type   particle_data:  dict
+        :param  property_names: particle properties read
+        :type   property_names: list
+        :param  comm:           MPI communicator
+        :type   comm:           mpi4py.MPI.Comm
+        """
+        # call unit registry
+        self._set_unit_registry(shell.cell_data[int(shell.plans[0].snap_nr)]["unit_metadata"])
+
+        for prop in list(property_names) + ["SnapshotNumber"]:
+            arr = particle_data.get(prop)
+            info = None if arr is None else (arr.dtype, arr.shape[1:], str(arr.units))
+            all_info = comm.allgather(info)
+
+            if arr is None:
+                for other in all_info:
+                    if other is not None:
+                        dtype, trailing_shape, units_str = other
+                        particle_data[prop] = unyt.unyt_array(
+                            np.zeros((0,) + tuple(trailing_shape), dtype=dtype), units_str, registry=self.unit_registry
+                        )
+                        break
+                else:
+                    raise RuntimeError(f"no rank read any {prop} particles; cannot determine its dtype/units")
+
     def __place_batch_in_tiles(self, plan, uses, needed, coordinates_mpc, cell_data, batch_number):
         """
         Place each batch of cells copy of the particles in to the corresponding tile, cut to its part of the shell.
-
 
         Returns a list (use, rows of the batch kept, their coordinates in the lightcone [Mpc]), for each use with
         cells in the batch. The rows are in the order that the gather step found the cells.
@@ -2801,6 +3318,51 @@ class SnapshotLightcone:
 
         return data
 
+    @contextmanager
+    def _mpi_call(self, comm) -> Iterator[None]:
+        """
+        Print the messages of a call from rank 0, for the length of the call.
+
+        The comm itself is passed to the methods that need it and not kept on the lightcone, so the next call never uses
+        it.
+
+        :param  comm:   MPI communicator of the call. If None, serial
+        :type   comm:   mpi4py.MPI.Comm
+        :yield:         nothing: the call runs inside the with block
+        """
+        previous = self._log_rank
+        self._log_rank = None if comm is None else comm.Get_rank()
+        try:
+            yield
+        finally:
+            self._log_rank = previous
+
+    @staticmethod
+    def _assign_files_to_ranks(weights, nr_ranks):
+        """
+        Returns the files each MPI rank reads, sharing them so every rank has about the same total weight.
+
+        The files are taken by decreasing weight (ties in file order) and each is given to the
+        rank with the least total weight so far (ties to the lowest rank). Every rank computes the same assignment.
+        Each rank's files are returned in file order, as a list of index arrays, one per rank.
+
+        :param  weights:    weight of each file, e.g. its expected placed particles (FilePlan.nr_placed)
+        :type   weights:    sequence of int
+        :param  nr_ranks:   number of MPI ranks
+        :type   nr_ranks:   int
+        """
+        # determine the current particle type being used and the snapshots redshift range in the lightcone.
+        weights = np.asarray(weights, dtype=np.int64)
+        totals = np.zeros(nr_ranks, dtype=np.int64)
+        files = [[] for _ in range(nr_ranks)]
+
+        for file_index in np.argsort(-weights, kind="stable"):
+            rank = int(np.argmin(totals))  # the first of the least loaded ranks
+            files[rank].append(int(file_index))
+            totals[rank] += weights[file_index]
+
+        return [np.sort(np.asarray(rank_files, dtype=np.int64)) for rank_files in files]
+
     def __read_and_place_plans(self, shell, plans, property_names, max_particles_per_read=None, comm=None):
         """
         Read and place the planned files, each once, in serial.
@@ -2873,66 +3435,43 @@ class SnapshotLightcone:
 
         return particle_data
 
-    @staticmethod
-    def _assign_files_to_ranks(weights, nr_ranks):
+    def __redistribute_particles_evenly(self, particle_data, property_names, comm):
         """
-        Returns the files each MPI rank reads, sharing them so every rank has about the same total weight.
+        Redistribute particles evenly across all ranks.
 
-        The files are taken by decreasing weight (ties in file order) and each is given to the
-        rank with the least total weight so far (ties to the lowest rank). Every rank computes the same assignment.
-        Each rank's files are returned in file order, as a list of index arrays, one per rank.
+        Every rank should then hold roughly equal amounts of particles.
 
-        :param  weights:    weight of each file, e.g. its expected placed particles (FilePlan.nr_placed)
-        :type   weights:    sequence of int
-        :param  nr_ranks:   number of MPI ranks
-        :type   nr_ranks:   int
+        :param  particle_data:  the particles this rank placed, redistributed in place
+        :type   particle_data:  dict
+        :param  property_names: particle properties to redistribute, ExpansionFactors is always included
+        :type   property_names: list
+        :param  comm:           MPI communicator
+        :type   comm:           mpi4py.MPI.Comm
         """
-        # determine the current particle type being used and the snapshots redshift range in the lightcone.
-        weights = np.asarray(weights, dtype=np.int64)
-        totals = np.zeros(nr_ranks, dtype=np.int64)
-        files = [[] for _ in range(nr_ranks)]
+        all_props = list(property_names)
+        for prop in ("ExpansionFactors", "SnapshotNumber"):
+            if prop not in all_props:
+                all_props.append(prop)
 
-        for file_index in np.argsort(-weights, kind="stable"):
-            rank = int(np.argmin(totals))  # the first of the least loaded ranks
-            files[rank].append(int(file_index))
-            totals[rank] += weights[file_index]
+        # local and global numb of particles
+        n_local = particle_data[all_props[0]].shape[0]
+        ntot = sum(comm.allgather(n_local))
 
-        return [np.sort(np.asarray(rank_files, dtype=np.int64)) for rank_files in files]
+        size = comm.Get_size()  # numb of ranks
 
-    def __broadcast_cell_data(self, snapshots, cache, comm):
-        """
-        Read the cell metadata of the snapshots on rank 0 only and give it to every rank, adding it to the cache.
+        # get numb of particles that each rank wants to hold after redistribution
+        ndesired = np.full(size, ntot // size, dtype=np.int64)
+        ndesired[: ntot % size] += 1
 
-        :param  snapshots:  snapshot numbers
-        :type   snapshots:  sequence of int
-        :param  cache:      the cell metadata kept, {snapshot number: cell metadata}, filled in place
-        :type   cache:      dict
-        :param  comm:       MPI communicator
-        :type   comm:       mpi4py.MPI.Comm
-        """
-        missing_here = [int(n) for n in snapshots if int(n) not in cache]
-        missing = sorted({n for rank_missing in comm.allgather(missing_here) for n in rank_missing})
+        _, psort = mpi_support.import_virgo_mpi()
+        for prop in all_props:
+            arr = particle_data[prop]
+            units = arr.units
+            new_values = psort.repartition(arr.to_value(units), ndesired, comm=comm)
+            particle_data[prop] = unyt.unyt_array(new_values, units, registry=self.unit_registry)
 
-        if not missing:
-            return
-
-        data, error, failure = None, None, None
-
-        if comm.Get_rank() == 0:
-            try:
-                data = {snap_nr: self._cell_data(snap_nr, cache) for snap_nr in missing}
-            except Exception as exc:  # raised again below, on every rank
-                failure = exc
-                error = f"{type(exc).__name__}: {exc}"
-        data, error = comm.bcast((data, error), root=0)
-
-        if failure is not None:
-            raise failure
-
-        if error is not None:
-            raise RuntimeError(f"rank 0 could not read the cell metadata of snapshots {missing}: {error}")
-
-        cache.update(data)
+        # give update to show redistribution has happened.
+        self._log(f"redistributed {ntot} particles evenly across {size} ranks", level=1)
 
     def __parallel_read_and_place_particles(
         self, shell, property_names, comm, max_particles_per_read=None, max_concurrent_requests=None
@@ -3016,542 +3555,139 @@ class SnapshotLightcone:
 
         return particle_data
 
-    def __fill_missing_particle_data(self, shell, particle_data, property_names, comm):
-        """
-        Fill in a correct zero-length unyt_array for a rank assigned zero files.
+    #### Haloes: gather, read and place ##############################################################################
 
-        Usse each property's dtype + units from a rank that did read something, with the units of the shell's snapshots
-        (every rank has their cell metadata).
-
-        Note: SnapshotNumber is always included in particle properties.
-
-        :param  shell:          the shell placed
-        :type   shell:          ShellRead
-        :param  particle_data:  the particles this rank placed, filled in place
-        :type   particle_data:  dict
-        :param  property_names: particle properties read
-        :type   property_names: list
-        :param  comm:           MPI communicator
-        :type   comm:           mpi4py.MPI.Comm
-        """
-        # call unit registry
-        self._set_unit_registry(shell.cell_data[int(shell.plans[0].snap_nr)]["unit_metadata"])
-
-        for prop in list(property_names) + ["SnapshotNumber"]:
-            arr = particle_data.get(prop)
-            info = None if arr is None else (arr.dtype, arr.shape[1:], str(arr.units))
-            all_info = comm.allgather(info)
-
-            if arr is None:
-                for other in all_info:
-                    if other is not None:
-                        dtype, trailing_shape, units_str = other
-                        particle_data[prop] = unyt.unyt_array(
-                            np.zeros((0,) + tuple(trailing_shape), dtype=dtype), units_str, registry=self.unit_registry
-                        )
-                        break
-                else:
-                    raise RuntimeError(f"no rank read any {prop} particles; cannot determine its dtype/units")
-
-    def __select_particles_in_shell(self, coords, zmin, zmax, method="exact", r_tol=2 * unyt.Mpc):
-        """
-        Select the particles inside the lightcone shell.
-
-        Returns a tuple of (indices inside the shell, indices outside the shell).
-
-        :param  coords:         comoving lightcone coordinates [Mpc], shape (N, 3)
-        :type   coords:         numpy.ndarray
-        :param  zmin:           minimum redshift of the shell
-        :type   zmin:           float
-        :param  zmax:           maximum redshift of the shell
-        :type   zmax:           float
-        :param  method:         'exact', no buffer. 'approx', extend the shell by r_tol. 'all', keep every particle
-        :type   method:         str
-        :param  r_tol:          buffer distance used with the 'approx' method (units of Mpc or equivalent)
-        :type   r_tol:          float or unyt.array.unyt_quantity
-        """
-        if method == "approx":
-            buffer_length = sw_units.apply_expected_units(r_tol, unyt.Mpc).to_value("Mpc")
-            buffer_shape = "sphere"
-
-        elif method == "exact":
-            buffer_length = sw_units.apply_expected_units(0.0, unyt.Mpc).to_value("Mpc")
-            buffer_shape = "sphere"
-
-        elif method == "all":
-            assert np.ndim(coords) == 2
-            assert np.shape(coords)[-1] == 3
-            return (np.arange(np.shape(coords)[0]), None)
-
-        return self._in_shell(
-            coords,
-            z_min=zmin,
-            z_max=zmax,
-            buffer_length=buffer_length,
-            buffer_shape=buffer_shape,
-            return_bool=False,
-        )
-
-    def __redistribute_particles_evenly(self, particle_data, property_names, comm):
-        """
-        Redistribute particles evenly across all ranks.
-
-        Every rank should then hold roughly equal amounts of particles.
-
-        :param  particle_data:  the particles this rank placed, redistributed in place
-        :type   particle_data:  dict
-        :param  property_names: particle properties to redistribute, ExpansionFactors is always included
-        :type   property_names: list
-        :param  comm:           MPI communicator
-        :type   comm:           mpi4py.MPI.Comm
-        """
-        all_props = list(property_names)
-        for prop in ("ExpansionFactors", "SnapshotNumber"):
-            if prop not in all_props:
-                all_props.append(prop)
-
-        # local and global numb of particles
-        n_local = particle_data[all_props[0]].shape[0]
-        ntot = sum(comm.allgather(n_local))
-
-        size = comm.Get_size()  # numb of ranks
-
-        # get numb of particles that each rank wants to hold after redistribution
-        ndesired = np.full(size, ntot // size, dtype=np.int64)
-        ndesired[: ntot % size] += 1
-
-        _, psort = mpi_support.import_virgo_mpi()
-        for prop in all_props:
-            arr = particle_data[prop]
-            units = arr.units
-            new_values = psort.repartition(arr.to_value(units), ndesired, comm=comm)
-            particle_data[prop] = unyt.unyt_array(new_values, units, registry=self.unit_registry)
-
-        # give update to show redistribution has happened.
-        self._log(f"redistributed {ntot} particles evenly across {size} ranks", level=1)
-
-    def gather_files(self, particle_type, lightcone_redshift_range, use_snapshots=None):
-        """
-        Determine the snapshot files containing the particles needed to populate the lightcone.
-
-        Each snapshot file is found and a plan (FilePlan) is created to map each tile the cells in the file fill.
-        The plan is kept in ``last_shell.plans`` and placed by place_file_in_shell or iter_file_pieces, one file at a
-        time. This method is serial only, to place the files on several MPI ranks, share them between the ranks (e.g.
-        by FilePlan.nr_placed)
-
-        Returns a tuple (number of files found, a list FilePlan entries).
-
-        :param  particle_type:              particle type to gather, e.g. "PartType1"
-        :type   particle_type:              str
-        :param  lightcone_redshift_range:   minimum and maximum redshift of the lightcone shell [z_min, z_max]
-        :type   lightcone_redshift_range:   sequence of two floats
-        :param  use_snapshots:              snapshot numbers to use instead of the ones auto-selected from shell_z
-        :type   use_snapshots:              list or numpy.ndarray
-        """
-        shell = self._gather_files_for_ptype(particle_type, lightcone_redshift_range, use_snapshots)
-        return len(shell.plans), shell.plans
-
-    def __file_and_uses(self, file_number, particle_type, tile):
-        """
-        Returns the shell gathered, the plan of one of its files, the uses to place (None for all) and the tile as a
-        tuple (or None), checking that gather_files found that particle type and, if given, the tile.
-
-        :param  file_number:    index of the files found by gather_files
-        :type   file_number:    int
-        :param  particle_type:  particle type being placed, e.g. "PartType1"
-        :type   particle_type:  str
-        :param  tile:           (nx, ny, nz) or (nx, ny, nz, layer), or None for every tile that uses the file
-        :type   tile:           tuple
-        """
-        # read data from the last lightcone shell gathered
-        shell = self.last_shell
-
-        # sanity check files have been gathered and particle types have been found
-        if not isinstance(shell, ShellRead):
-            raise ValueError("must call gather_files before place_file_in_shell")
-
-        if particle_type != shell.ptype:
-            raise ValueError(f"gather_files found the files of {shell.ptype}, not {particle_type}")
-
-        # get property names and populate lightcone
-
-        plan = shell.plans[file_number]
-        if tile is None:
-            return shell, plan, None, None
-        tile = tuple(int(i) for i in tile)
-        uses = [use for use in plan.uses if use.tile == tile or use.tile[: len(tile)] == tile]
-
-        if not uses:
-            shell_tiles = sorted({piece.tile for piece in shell.pieces})
-
-            if not any(piece_tile[: len(tile)] == tile for piece_tile in shell_tiles):
-                raise ValueError(f"tile {tile} is not in the shell; its tiles are {shell_tiles}")
-
-        return shell, plan, uses, tile
-
-    def place_file_in_shell(self, file_number, particle_type, property_names, tile=None, max_particles_per_read=None):
-        """
-        Read one snapshot file, selected by index, and place its particles in the lightcone.
-
-        The file is read once: a cell used by several tiles is read once and its particles are placed in each of them.
-        If a tile is specified, only the particles in that tile are read and returned. The file is placed with the
-        observer position given to gather_files.
-
-        Returns the same per property particle data as place_snapshot_particles_in_shell, but containing only the
-        particles kept from the selected file (and tile), with the snapshot, file number and tile stored as metadata
-        (``snapshot_number``, ``file_number``, ``tile``). The output is empty if no particles from the file (or tile)
-        are inside the lightcone.
-
-        :param  file_number:            index of the files found by gather_files
-        :type   file_number:            int
-        :param  particle_type:          particle type being placed, e.g. "PartType1" (must match the ptype's passed to
-                                        gather_files)
-        :type   particle_type:          str
-        :param  property_names:         particle properties to read, e.g. ["ParticleIDs", "Coordinates"]; "TileIndex"
-                                        adds each particle's tile, (nx, ny, nz), or (nx, ny, nz, layer) with the
-                                        "sphere" lock
-        :type   property_names:         list
-        :param  tile:                   the tile to place the file's particles in, (nx, ny, nz) for every layer of it
-                                        with the "sphere" lock, or (nx, ny, nz, layer) for one. If None, every tile
-                                        that uses the file
-        :type   tile:                   tuple
-        :param  max_particles_per_read: largest number of particles read from the file at once (whole cells, so a
-                                        cell with more is read on its own); lowers the peak memory, the particles
-                                        placed are the same. If None, all the file's needed cells at once
-        :type   max_particles_per_read: int
-        """
-        shell, plan, uses, tile = self.__file_and_uses(file_number, particle_type, tile)
-
-        # record metadata
-        metadata = self.lightcone_metadata(shell.shell_z)
-        metadata.update(snapshot_number=int(plan.snap_nr), file_number=int(plan.file_nr), tile=tile)
-
-        if uses == []:
-            self._log(f"\nfile {file_number} has no particles for tile {tile}\n", level=2)
-            return LightconeOutput({}, metadata)
-
-        # get property names and populate lightcone
-        property_names = self._with_required_properties(particle_type, property_names)
-        particle_data = self.__read_and_place_plans(shell, [(plan, uses)], property_names, max_particles_per_read)
-
-        if particle_data["Coordinates"] is None:
-            self._log(f"\nNo particles kept from file {file_number}\n", level=2)
-            return LightconeOutput({}, metadata)  # return empty lightcone with associated metadata.
-
-        # compute lightcone redshift expansion factors (1/(redshift+1)) for each particle based on its comoving distance
-        self._attach_expansion_factors(particle_data)
-
-        return LightconeOutput(particle_data, metadata)  # return lightcone with metadata.
-
-    def iter_file_pieces(self, file_number, particle_type, property_names, tile=None, max_particles_per_read=None):
-        """
-        Read one snapshot file, selected by index, and yield its particles placed in the lightcone, one piece at a time.
-
-        A piece is the particles of one batch of cells found in a file. Each file is read once, one batch of
-        max_particles_per_read particles at a time. The particles read in each batch are copied for each time they
-        appear in the lightcone and placed straight away, so they can be written out and dropped before the next read
-        is made. Together, the pieces of a file are the particles of place_file_in_shell with the same arguments.
-
-        Yields a LightconeOutput per (batch, tile) keeping particles, with the snapshot, file number, tile and batch
-        number in its metadata (``snapshot_number``, ``file_number``, ``tile``, ``batch``).
-
-        :param  file_number:            index of the files found by gather_files
-        :type   file_number:            int
-        :param  particle_type:          particle type being placed (must match the ptype passed to gather_files)
-        :type   particle_type:          str
-        :param  property_names:         particle properties to read, e.g. ["ParticleIDs", "Coordinates"]; "TileIndex"
-                                        adds each particle's tile
-        :type   property_names:         list
-        :param  tile:                   the tile to place the file's particles in, as for place_file_in_shell. If
-                                        None, every tile that uses the file
-        :type   tile:                   tuple
-        :param  max_particles_per_read: largest number of particles read from the file at once (whole cells). If
-                                        None, all the file's needed cells at once (one batch)
-        :type   max_particles_per_read: int
-        """
-        shell, plan, uses, tile = self.__file_and_uses(file_number, particle_type, tile)
-        if uses == []:
-            return
-
-        property_names = self._with_required_properties(particle_type, property_names)
-        metadata = self.lightcone_metadata(shell.shell_z)
-
-        for batch_number, use, data in self.__iter_file_pieces(
-            shell, plan, property_names, uses, max_particles_per_read
-        ):
-            if len(data["SnapshotNumber"]) == 0:
-                continue
-
-            self._attach_expansion_factors(data)
-
-            piece_metadata = dict(
-                metadata, snapshot_number=int(plan.snap_nr), file_number=int(plan.file_nr), tile=use.tile
-            )
-
-            piece_metadata["batch"] = int(batch_number)
-
-            yield LightconeOutput(data, piece_metadata)
-
-    def place_snapshot_particles_in_shell(
+    def __place_halos(
         self,
+        halo_format,
         lightcone_redshift_range,
-        property_names,
-        particle_types=["PartType0", "PartType1", "PartType5"],
-        use_snapshots=None,
-        comm=None,
-        redistribute_particles=False,
-        max_particles_per_read=None,
-        max_concurrent_requests=2,
+        use_snapshots,
+        soap_chunk_size,
+        comm,
+        redistribute_halos,
+        snapshot_number,
+        max_concurrent_requests=None,
     ):
         """
-        Read and place every particle of the given type(s) into a lightcone shell.
+        Returns a LightconeOutput, as the inner layer of place_halos_in_shell.
 
-        For each particle type, the gather step plans each snapshot file once (a FilePlan, kept in
-        ``last_shell.plans``), with every tile that uses it. Each file is then opened once and the particles in the
-        required cells are read in one request before being placed in every tile that uses them.
-
-        With comm, whole files are passed out to the MPI ranks so each has about the same number of particles to place
-        (FilePlan.nr_placed), and each rank returns the particles it placed.
-
-        Returns a :class:`LightconeOutput` ``{particle type: particle data}``, with the lightcone's metadata.
-        ``Coordinates``, ``ParticleIDs``, ``ExpansionFactors`` and ``SnapshotNumber`` are always in the particle data
-        (and ``SmoothingLengths`` for every type but ``PartType1``).
-
-        :param  lightcone_redshift_range:   minimum and maximum redshift of the lightcone shell [z_min, z_max]
-        :type   lightcone_redshift_range:   sequence of two floats
-        :param  property_names:             particle properties to read, e.g. ["ParticleIDs", "Coordinates"]
-        :type   property_names:             list
-        :param  particle_types:             particle type(s) to place, e.g. "PartType1"
-        :type   particle_types:             str or list
-        :param  use_snapshots:              snapshot numbers to use instead of the ones selected from the redshift range
-        :type   use_snapshots:              list or numpy.ndarray
-        :param  comm:                       MPI communicator. If None, read in serial
-        :type   comm:                       mpi4py.MPI.Comm
-        :param  redistribute_particles:     If True, redistribute the particles evenly across the MPI ranks
-        :type   redistribute_particles:     bool
-        :param  max_particles_per_read:     largest number of particles read from a snapshot file at once (whole
-                                            cells). This can lower the peak memory of reading  particle data. If None,
-                                            all of a file's needed cells at once. Serial only for now
-        :type   max_particles_per_read:     int
-        :param  max_concurrent_requests:    with comm, the most read requests of remote data at once across the ranks.
-                                            Serial calls or accessing data on disk is never capped
-        :type   max_concurrent_requests:    int, str or None
-        """
-        if property_names is None:
-            raise TypeError('place_snapshot_particles_in_shell needs property_names, e.g. ["Coordinates"]')
-
-        # make sure particle types is iterable if a list is given
-        particle_types = [particle_types] if isinstance(particle_types, str) else list(particle_types)
-
-        with self._mpi_call(comm):
-            if comm is not None:
-                self._log(f"\nreading snapshot files in parallel on {comm.Get_size()} MPI ranks\n", level=1)
-
-            combined_dset = {}
-
-            # iterate through particle types,
-            for ptype in particle_types:
-                # a line between the messages of each particle type when there is more than one
-                if len(particle_types) > 1:
-                    self._log(separator_str(), level=1)
-
-                self._log(
-                    f"{ptype}: placing in {lightcone_redshift_range[0]} < z < {lightcone_redshift_range[1]}", level=1
-                )
-
-                combined_dset[ptype] = self.__populate_lightcone_with_ptype(
-                    particle_type=ptype,
-                    property_names=property_names,
-                    shell_z=lightcone_redshift_range,
-                    use_snapshots=use_snapshots,
-                    comm=comm,
-                    redistribute=redistribute_particles,
-                    max_particles_per_read=max_particles_per_read,
-                    max_concurrent_requests=max_concurrent_requests,
-                )
-
-            # record the settings that made the lightcone as metadata
-            metadata = self.lightcone_metadata(lightcone_redshift_range)
-
-        # Return the lightcone and its metadata
-        return LightconeOutput(
-            {ptype: LightconeOutput(data, metadata) for ptype, data in combined_dset.items()}, metadata
-        )
-
-    def Snapshot2Lightcone(self, snapshot_number, coords, tile):
-        """
-        Move coordinates from a snapshot's box into a tile of the lightcone, as the particles of the snapshot are moved.
-
-        The tile's rotation, reflection and periodic shifts (with the shift of the lightcone's observer position) are
-        applied, then the box is moved to the tile's position. A snapshot can fill more than one tile of a shell, each
-        oriented differently, so the tile must always be specified (i.e. a tile of ``last_shell.pieces``).
-
-        Returns the lightcone coordinates [Mpc]
-
-        :param  snapshot_number:    snapshot number
-        :type   snapshot_number:    int
-        :param  coords:             comoving snapshot-frame (box) coordinates [Mpc]
-        :type   coords:             numpy.ndarray
-        :param  tile:               tile index: (nx, ny, n_los) for SnapshotBeam, (nx, ny, nz) for
-                                    SnapshotAllSky, with the spherical layer last for orientation_lock="sphere"
-        :type   tile:               tuple
-        """
-        coords = np.asarray(coords, dtype=float)
-        if coords.ndim != 2 or coords.shape[1] != 3:
-            raise ValueError("coords must be a vector with shape (N, 3)")
-
-        # the cell metadata kept (the snapshots of the last shell gathered), otherwise read without keeping it
-        cell_data = self._cell_cache.get(int(snapshot_number))
-
-        if cell_data is None:
-            cell_data = self.__get_cell_data(snapshot_number)
-
-        return self._to_lightcone(coords, tuple(tile), cell_data)
-
-    def _to_lightcone(self, coords, tile, cell_data):
-        """
-        Move coordinates from the snapshot box into a tile of the lightcone, as the particles and haloes are moved.
-
-        Returns the lightcone coordinates [Mpc].
-
-        :param  coords:     comoving coordinates in the snapshot box [Mpc]
-        :type   coords:     numpy.ndarray
-        :param  tile:       periodic replica tile index
-        :type   tile:       tuple
-        :param  cell_data:  cell metadata of the snapshot, for its box and cells
-        :type   cell_data:  dict
-        """
-        rot_angles, reflections, periodic_shift = self._snapshot_reorientation(tile)
-        oriented = self._transform_snapshot_coordinates(
-            coords,
-            rot_angles,
-            cell_data,
-            reflections=reflections,
-            periodic_cell_shift=periodic_shift,
-            order="xyz",
-            degrees=True,
-            inplace=False,
-        )
-        return oriented + self.get_snapshot_reposition_coords(tile, cell_data["snap_boxsize"].to_value("Mpc"))
-
-    def gather_halo_catalogues(
-        self, lightcone_redshift_range, use_snapshots=None, snapshot_number=None, halo_format=None
-    ):
-        """
-        Halo counterpart of gather_files.
-
-        Find the tiles in the lightcone that are populated by every snapshot within the lightcones redshift range, as
-        done for the particles.
-        Note that SOAP catalogues are not sorted by cells like the snapshot particle data, so unlike for particles no
-        cells are selected and every halo of a catalogue is tested.
-        Each SOAP catalogue to read is recorded with its tile and the tile's redshift range as a HaloCatalogueSpec.
-        As done for particles, the tiles are also recorded and kept as ``last_shell`` in a HaloShellRead object.
-
-        Returns the list of HaloCatalogueSpec.
-
-        :param  lightcone_redshift_range:   minimum and maximum redshift of the lightcone shell [z_min, z_max]
-        :type   lightcone_redshift_range:   sequence of two floats
-        :param  use_snapshots:              snapshot numbers to use instead of the ones auto-selected from
-                                            lightcone_redshift_range
-        :type   use_snapshots:              list or numpy.ndarray
-        :param  snapshot_number:            the snapshot to read the box and cell metadata from. If None, the lowest
-                                            redshift snapshot used
-        :type   snapshot_number:            int
-        :param  halo_format:                format string of the SOAP catalogue filenames, using {snap_nr}. On disk, or
-                                            relative to the simulation's remote directory. If None, use the Simulations
-                                            set path (Simulation.soap_format)
+        :param  halo_format:                see place_halos_in_shell
         :type   halo_format:                str
+        :param  lightcone_redshift_range:   see place_halos_in_shell
+        :type   lightcone_redshift_range:   sequence of two floats
+        :param  use_snapshots:              see place_halos_in_shell
+        :type   use_snapshots:              list or numpy.ndarray
+        :param  soap_chunk_size:            see place_halos_in_shell
+        :type   soap_chunk_size:            int
+        :param  comm:                       MPI communicator, or None for serial
+        :type   comm:                       mpi4py.MPI.Comm
+        :param  redistribute_halos:         see place_halos_in_shell
+        :type   redistribute_halos:         bool
+        :param  snapshot_number:            see place_halos_in_shell
+        :type   snapshot_number:            int
+        :param  max_concurrent_requests:    with comm, the most read requests in flight at once. If None, no cap
+        :type   max_concurrent_requests:    int or None
         """
-        self.last_shell = None  # None until a shell is gathered
-        halo_format = self.simulation.soap_format if halo_format is None else halo_format
-        self.__require_files(halo_format)  # check SOAP catalogues can be found
-
-        # the snapshots, chosen as for the particles, with missing SOAP catalogues filled by the available ones
-        snapshots, z_ranges = self._shell_snapshots(lightcone_redshift_range, use_snapshots, halo_format=halo_format)
-
-        # read in halo shell, with settings
-        shell = HaloShellRead(
-            settings=HaloShellRead.settings_of(
-                halo_format, lightcone_redshift_range, self.ang_radius_deg, use_snapshots, snapshot_number
-            ),
-            shell_z=tuple(lightcone_redshift_range),
-            snapshots=snapshots,
-            z_ranges=z_ranges,
+        settings = HaloShellRead.settings_of(
+            halo_format, lightcone_redshift_range, self.ang_radius_deg, use_snapshots, snapshot_number
         )
-
-        if len(shell.snapshots) == 0:
-            self._log("Haloes: no snapshots in the shell", level=1)
-            self.last_shell = self._halo_shell = shell
-            return shell.catalogues
-
-        # the box and cell grid, from one snapshot only
-        if snapshot_number is None:
-            with_files = [n for n in shell.snapshots[::-1] if int(n) in self._available_snapshots()]
-
-            if not with_files:
-                with_files = self._available_snapshots()[::-1]
-
-            if len(with_files) == 0:  # raise error if file not found
-                raise FileNotFoundError(
-                    f"no snapshot files found ({self.simulation.snapshot_file(0, 0)}, ...) to read the box and cell "
-                    "metadata from"
-                )
-
-            shell.cell_snapshot = int(with_files[0])
-
-        else:
-            self.__check_snapshots_exist([snapshot_number])
-            shell.cell_snapshot = int(snapshot_number)
-
-        # get cell metadata
-        shell.cell_data = self._keep_cell_data(list(shell.snapshots) + [shell.cell_snapshot])
-        cell_data = self._cell_data(shell.cell_snapshot, shell.cell_data)
-
-        # the observer's cell corner, from the cell grid
-        self._find_observer_corner(cell_data)
-
-        for snap_nr in shell.snapshots:
-            snap_nr = int(snap_nr)
-            snap_shell_z_range = self.__snapshot_shell_z_range(snap_nr, shell.shell_z, shell.z_ranges)
-
-            if snap_shell_z_range[0] > snap_shell_z_range[1]:
-                # the snapshot only touches the shell
-                continue
-
-            self.__log_snapshot_shell(snap_nr, snap_shell_z_range, "halos")  # update printout on snapshots being read
-
-            filename = halo_format.format(snap_nr=snap_nr)
-
-            # iterate through pieces of the tile
-            tiles = self._snapshot_tile_idx(snap_shell_z_range, cell_data)
-            for tile, z_sub_min, z_sub_max in tiles:
-                shell.pieces.append(SnapshotReadRecord(snap_nr, tile, (z_sub_min, z_sub_max)))
-                shell.catalogues.append(HaloCatalogueSpec(snap_nr, tile, filename, (z_sub_min, z_sub_max)))
-
-            # get layout in terms of hdf5 dset chunks
-            if tiles and snap_nr not in shell.catalogue_lengths:
-                shell.catalogue_lengths[snap_nr], shell.catalogue_steps[snap_nr] = soap_catalogue_layout(
-                    filename, ("InputHalos/HaloCentre", "InputHalos/HaloCatalogueIndex"), remote=self.simulation.remote
-                )
-
-        # update last lightcone shell used
-        self.last_shell = self._halo_shell = shell
-
-        snapshots_used = sorted(shell.catalogue_lengths)
-        self._log(
-            (f"\nHaloes: {len(shell.catalogues)} SOAP catalogue tiles to read for snapshots {snapshots_used}"),
-            level=1,
-        )
-        for spec in shell.catalogues:
-            self._log(
-                (
-                    f"\tsnap: {spec.snap_nr:<2},\ttile: {str(spec.tile):<10}, "
-                    f"\tredshift: {spec.z_range[0]:.4f} - {spec.z_range[1]:.4f}"
-                ),
-                level=2,
+        if self._halo_shell is None or self._halo_shell.settings != settings:
+            self.gather_halo_catalogues(
+                lightcone_redshift_range,
+                use_snapshots=use_snapshots,
+                snapshot_number=snapshot_number,
+                halo_format=halo_format,
             )
 
-        return shell.catalogues
+        shell = self.last_shell = self._halo_shell
+        metadata = self.lightcone_metadata(lightcone_redshift_range)
+
+        if comm is None:
+            my_chunks = self.__halo_read_chunks(shell, soap_chunk_size)
+        else:
+            # share the chunks between the ranks, as the particle files are
+            size, rank = comm.Get_size(), comm.Get_rank()  # numb of ranks and local rank
+            chunks = self.__halo_read_chunks(shell, soap_chunk_size, nr_chunks_min=size)
+            phdf5, _ = mpi_support.import_virgo_mpi()  # get virgodc parallel hdf5, but safe for no mpi4py installed
+            chunks_on_rank = phdf5.assign_files(len(chunks), size)  # local ranks chunks of a tile
+            first = (np.cumsum(chunks_on_rank) - chunks_on_rank)[rank]  # first halo on rank
+            my_chunks = chunks[first : first + chunks_on_rank[rank]]  # ranks own parts of the lightcone
+
+            update_str = (
+                f"Haloes: reading {len(my_chunks)}/{len(chunks)} SOAP catalogue chunks, "
+                f"{sum(piece.stop - piece.start for piece in my_chunks)} haloes"
+            )
+            self._log(update_str, level=1, every_rank=True)
+
+        cap = None
+
+        if comm is not None and max_concurrent_requests is not None and self.simulation.remote is not None:
+            cap = hdf5stream_reader.RequestCap(comm, max_concurrent_requests)  # never capped on disk
+
+        self._request_cap = cap
+        shell.max_requests_in_flight = None  # the shell may be reused
+
+        try:
+            centres, snap_nr, halo_index, soap_index, nr_read = self.__read_and_place_halos(shell, my_chunks)
+        finally:
+            self._request_cap = None
+            if cap is not None:
+                comm.Barrier()  # every rank's requests are done
+                shell.max_requests_in_flight = cap.most_in_flight()
+                cap.free()
+
+        if cap is not None:
+            self._log(
+                f"Haloes: at most {shell.max_requests_in_flight} read requests at once (cap "
+                f"{cap.max_requests}). This rank waited {cap.wait:.3f} s for available slots to remote read the data",
+                level=1,
+            )
+
+        nr_kept = len(snap_nr)
+        if comm is not None:
+            nr_read = comm.allreduce(nr_read)
+            nr_kept = comm.allreduce(nr_kept)
+
+        if nr_read > 0:
+            self._log(
+                f"Haloes: {nr_read} read, {nr_kept} kept in the lightcone ({nr_kept / nr_read * 100:.3f}%)", level=1
+            )
+        else:
+            self._log("Haloes: 0 read", level=1)
+
+        halos = {
+            "Lightcone/HaloCentre": centres,
+            "Lightcone/SnapshotNumber": snap_nr,
+            "InputHalos/HaloCatalogueIndex": halo_index,
+            "InputHalos/SOAPIndex": soap_index,
+        }
+
+        # if parallel and redistribute is given, then evenly share haloes across all ranks
+        if comm is not None and redistribute_halos:
+            size = comm.Get_size()
+            ntot = comm.allreduce(len(snap_nr))
+            ndesired = np.full(size, ntot // size, dtype=np.int64)
+            ndesired[: ntot % size] += 1
+            _, psort = mpi_support.import_virgo_mpi()
+            halos = {name: psort.repartition(values, ndesired, comm=comm) for name, values in halos.items()}
+            self._log(f"redistributed {ntot} haloes evenly across {size} ranks", level=1)
+
+        r_comoving = np.linalg.norm(halos["Lightcone/HaloCentre"], axis=1)
+        expansion_factor = self.__comoving_distance_to_scalefactor(r_comoving) if len(r_comoving) > 0 else np.zeros(0)
+
+        # output halo lightcone and metadata
+        return LightconeOutput(
+            {
+                "Lightcone/HaloCentre": unyt.unyt_array(halos["Lightcone/HaloCentre"], unyt.Mpc),
+                "Lightcone/SnapshotNumber": unyt.unyt_array(halos["Lightcone/SnapshotNumber"], unyt.dimensionless),
+                "InputHalos/HaloCatalogueIndex": unyt.unyt_array(
+                    halos["InputHalos/HaloCatalogueIndex"], unyt.dimensionless
+                ),
+                "InputHalos/SOAPIndex": unyt.unyt_array(halos["InputHalos/SOAPIndex"], unyt.dimensionless),
+                "Lightcone/ExpansionFactor": unyt.unyt_array(expansion_factor, unyt.dimensionless),
+            },
+            metadata,
+        )
 
     def __halo_read_chunks(self, shell, chunk_size, nr_chunks_min=1):
         """
@@ -3688,219 +3824,104 @@ class SnapshotLightcone:
             nr_read,
         )
 
-    def place_halos_in_shell(
-        self,
-        lightcone_redshift_range,
-        use_snapshots=None,
-        soap_chunk_size=None,
-        comm=None,
-        redistribute_halos=False,
-        snapshot_number=None,
-        max_concurrent_requests=2,
-        halo_format=None,
-    ):
+    #### Logging ####################################################################################################
+
+    def _log(self, m, level=1, every_rank=False, show_time_date=False):
         """
-        Halo counterpart of place_snapshot_particles_in_shell.
+        Print a message if self.verbose is at least the given level.
 
-        Place the haloes of SOAP catalogues in a lightcone, exactly as done for the particles.
-        The catalogues are gathered (as done by gather_halo_catalogues), read, and their haloes moved into the
-        lightcone exactly as particles are, keeping only those inside the lightcone. If gather_halo_catalogues was
-        already called with the same arguments, what it found (a HaloShellRead) is reused, even if particles were placed
-        in between.
+        The message is printed by MPI rank 0 only, unless every_rank is True.
 
-        How the SOAP catalogues are read:
-
-        -   in serial (no comm, one MPI rank):  soap_chunk_size rows at a time, or each catalogue as a whole if None.
-        -   with MPI:   the catalogues are split into chunks of soap_chunk_size rows
-            (if None, each catalogue into one chunk per rank), shared between the ranks as particle files are.
-            Each rank reads only its own chunk, and returns the haloes it placed. With redistribute_halos, the haloes
-            are then shared evenly between the ranks.
-
-        The haloes placed are the same whichever way the catalogues are read (serial or MPI).
-
-        Tracks the fewest properties needed to look up any other property of a halo in the SOAP catalogues later:
-
-        -   ``Lightcone/HaloCentre``: the halo's centre, transformed into the lightcone frame exactly like a particle's
-            Coordinates.
-        -   ``Lightcone/ExpansionFactor``: the expansion factor at the halo's lightcone comoving distance.
-        -   ``Lightcone/SnapshotNumber``: the snapshot the halo came from.
-        -   ``InputHalos/HaloCatalogueIndex``: the halo's index in that snapshot's SOAP catalogue, as written in it.
-        -   ``InputHalos/SOAPIndex``: the row of the halo in that snapshot's SOAP catalogue.
-
-        Returns a :class:`LightconeOutput` of these properties, one row per halo placed.
-
-        :param  lightcone_redshift_range:   minimum and maximum redshift of the shell to populate [z_min, z_max]
-        :type   lightcone_redshift_range:   sequence of two floats
-        :param  use_snapshots:              snapshot numbers to use, as in gather_files, bypassing the usual
-                                            redshift-range lookup
-        :type   use_snapshots:              list or numpy.ndarray
-        :param  soap_chunk_size:            number of rows of a SOAP catalogue read at a time, rounded up to whole HDF5
-                                            chunks of a catalogue on disk
-        :type   soap_chunk_size:            int
-        :param  comm:                       MPI communicator. If None, MPI.COMM_WORLD when the program runs with
-                                            MPI on more than one rank, otherwise serial
-        :type   comm:                       mpi4py.MPI.Comm
-        :param  redistribute_halos:         If True, with MPI, share the haloes placed evenly between the ranks
-        :type   redistribute_halos:         bool
-        :param  snapshot_number:            snapshot to read the box and cell metadata from, see gather_halo_catalogues
-        :type   snapshot_number:            int
-        :param  max_concurrent_requests:    with MPI, the most read requests allowed at once across the ranks.
-                                            The default is 2 for a remote simulation and doesn't apply to data stored on
-                                            on disk or when operating in serial.
-        :type   max_concurrent_requests:    int or None
-        :param  halo_format:                format string for SOAP catalogue filenames (using {snap_nr}). The path must
-                                            point to files that are either on disk, or be relative to the simulation's
-                                            remote directory. If None, the Simulation defined path is used
-                                            (Simulation.soap_format)
-        :type   halo_format:                str
+        :param  m:                  message to print
+        :type   m:                  str
+        :param  level:              1 for a summary, 2 for details
+        :type   level:              int
+        :param  every_rank:         If True, print the message from every MPI rank, prefixed with its rank
+        :type   every_rank:         bool
+        :param  show_time_date:     If True, prefix the message with the current time
+        :type   show_time_date:     bool
         """
-        halo_format = self.simulation.soap_format if halo_format is None else halo_format
+        if self.verbose < level:
+            return
+        if every_rank:
+            rank_message(self._log_rank, m)
+        else:
+            message(self._log_rank, m, show_time_date=show_time_date)
 
-        if comm is None and mpi_support.world_size() > 1:
-            comm = mpi_support.world_comm()
-
-        with self._mpi_call(comm):
-            return self.__place_halos(
-                halo_format,
-                lightcone_redshift_range,
-                use_snapshots,
-                soap_chunk_size,
-                comm,
-                redistribute_halos,
-                snapshot_number,
-                max_concurrent_requests,
-            )
-
-    def __place_halos(
-        self,
-        halo_format,
-        lightcone_redshift_range,
-        use_snapshots,
-        soap_chunk_size,
-        comm,
-        redistribute_halos,
-        snapshot_number,
-        max_concurrent_requests=None,
-    ):
+    def _log_coord_ranges(self, title, coords, indent=2):
         """
-        Returns a LightconeOutput, as the inner layer of place_halos_in_shell.
+        Print the minimum and maximum of the coordinates along each axis, if self.verbose == 2.
 
-        :param  halo_format:                see place_halos_in_shell
-        :type   halo_format:                str
-        :param  lightcone_redshift_range:   see place_halos_in_shell
-        :type   lightcone_redshift_range:   sequence of two floats
-        :param  use_snapshots:              see place_halos_in_shell
-        :type   use_snapshots:              list or numpy.ndarray
-        :param  soap_chunk_size:            see place_halos_in_shell
-        :type   soap_chunk_size:            int
-        :param  comm:                       MPI communicator, or None for serial
-        :type   comm:                       mpi4py.MPI.Comm
-        :param  redistribute_halos:         see place_halos_in_shell
-        :type   redistribute_halos:         bool
-        :param  snapshot_number:            see place_halos_in_shell
-        :type   snapshot_number:            int
-        :param  max_concurrent_requests:    with comm, the most read requests in flight at once. If None, no cap
-        :type   max_concurrent_requests:    int or None
+        :param  title:  line printed before the coordinate ranges
+        :type   title:  str
+        :param  coords: coordinates, shape (N, 3)
+        :type   coords: numpy.ndarray or unyt.array.unyt_array
+        :param  indent: number of tabs to indent each line by
+        :type   indent: int
         """
-        settings = HaloShellRead.settings_of(
-            halo_format, lightcone_redshift_range, self.ang_radius_deg, use_snapshots, snapshot_number
+        if self.verbose >= 2:
+            message(self._log_rank, f"\t{title}:")
+            print_coord_ranges(coords, indent=indent, rank=self._log_rank)
+
+    def __log_snapshot_shell(self, snapshot_number, snap_shell_z_range, target):
+        """
+        Print the redshift and comoving distance range a snapshot populates, if self.verbose == 2.
+
+        :param  snapshot_number:    snapshot number
+        :type   snapshot_number:    int
+        :param  snap_shell_z_range: redshift range of the shell populated by the snapshot [z_min, z_max]
+        :type   snap_shell_z_range: tuple
+        :param  target:               what is added, e.g. "particles" or "halos"
+        :type   target:               str
+        """
+        if self.verbose < 2:
+            return
+
+        # give read out of max beam diameter for snapshots redshift range in shell
+        r_shell = unyt.unyt_array.from_astropy(self.cosmo.comoving_distance(snap_shell_z_range)).to_value("Mpc")
+        self._log(
+            (
+                f"\tadd {target} to lightcone at {snap_shell_z_range[0]:.4f} < z < {snap_shell_z_range[1]:.4f} ("
+                f"{r_shell[0]:.4f} - {r_shell[1]:.4f} [Mpc])"
+            ),
+            level=2,
         )
-        if self._halo_shell is None or self._halo_shell.settings != settings:
-            self.gather_halo_catalogues(
-                lightcone_redshift_range,
-                use_snapshots=use_snapshots,
-                snapshot_number=snapshot_number,
-                halo_format=halo_format,
+
+    def __log_observer(self, position, corner, shift, nr_cells_axis, boxsize):
+        """
+        Print the cell corner the observer was placed at, and warn if the position was outside the snapshot box.
+
+        :param  position:       the observer position given [Mpc]
+        :type   position:       numpy.ndarray
+        :param  corner:         the nearest cell corner [Mpc]
+        :type   corner:         numpy.ndarray
+        :param  shift:          the periodic shift [cells] of every tile
+        :type   shift:          numpy.ndarray
+        :param  nr_cells_axis:  number of cells along each axis
+        :type   nr_cells_axis:  numpy.ndarray
+        :param  boxsize:        side length [Mpc] of the box along each axis
+        :type   boxsize:        numpy.ndarray
+        """
+        position = np.asarray(position, dtype=np.float64)
+
+        if np.any(position < 0.0) or np.any(position >= boxsize):
+            warnings.warn(
+                f"observer_position: {tuple(float(x) for x in position)} [Mpc] is outside the snapshot box "
+                f"[0, {float(np.max(boxsize)):g}) [Mpc]: the nearest cell corner is used",
+                stacklevel=4,
             )
 
-        shell = self.last_shell = self._halo_shell
-        metadata = self.lightcone_metadata(lightcone_redshift_range)
+        def coords(values):
+            return ", ".join(f"{float(x):.4f}" for x in values)
 
-        if comm is None:
-            my_chunks = self.__halo_read_chunks(shell, soap_chunk_size)
-        else:
-            # share the chunks between the ranks, as the particle files are
-            size, rank = comm.Get_size(), comm.Get_rank()  # numb of ranks and local rank
-            chunks = self.__halo_read_chunks(shell, soap_chunk_size, nr_chunks_min=size)
-            phdf5, _ = mpi_support.import_virgo_mpi()  # get virgodc parallel hdf5, but safe for no mpi4py installed
-            chunks_on_rank = phdf5.assign_files(len(chunks), size)  # local ranks chunks of a tile
-            first = (np.cumsum(chunks_on_rank) - chunks_on_rank)[rank]  # first halo on rank
-            my_chunks = chunks[first : first + chunks_on_rank[rank]]  # ranks own parts of the lightcone
-
-            update_str = (
-                f"Haloes: reading {len(my_chunks)}/{len(chunks)} SOAP catalogue chunks, "
-                f"{sum(piece.stop - piece.start for piece in my_chunks)} haloes"
-            )
-            self._log(update_str, level=1, every_rank=True)
-
-        cap = None
-
-        if comm is not None and max_concurrent_requests is not None and self.simulation.remote is not None:
-            cap = hdf5stream_reader.RequestCap(comm, max_concurrent_requests)  # never capped on disk
-
-        self._request_cap = cap
-        shell.max_requests_in_flight = None  # the shell may be reused
-
-        try:
-            centres, snap_nr, halo_index, soap_index, nr_read = self.__read_and_place_halos(shell, my_chunks)
-        finally:
-            self._request_cap = None
-            if cap is not None:
-                comm.Barrier()  # every rank's requests are done
-                shell.max_requests_in_flight = cap.most_in_flight()
-                cap.free()
-
-        if cap is not None:
-            self._log(
-                f"Haloes: at most {shell.max_requests_in_flight} read requests at once (cap "
-                f"{cap.max_requests}). This rank waited {cap.wait:.3f} s for available slots to remote read the data",
-                level=1,
-            )
-
-        nr_kept = len(snap_nr)
-        if comm is not None:
-            nr_read = comm.allreduce(nr_read)
-            nr_kept = comm.allreduce(nr_kept)
-
-        if nr_read > 0:
-            self._log(
-                f"Haloes: {nr_read} read, {nr_kept} kept in the lightcone ({nr_kept / nr_read * 100:.3f}%)", level=1
-            )
-        else:
-            self._log("Haloes: 0 read", level=1)
-
-        halos = {
-            "Lightcone/HaloCentre": centres,
-            "Lightcone/SnapshotNumber": snap_nr,
-            "InputHalos/HaloCatalogueIndex": halo_index,
-            "InputHalos/SOAPIndex": soap_index,
-        }
-
-        # if parallel and redistribute is given, then evenly share haloes across all ranks
-        if comm is not None and redistribute_halos:
-            size = comm.Get_size()
-            ntot = comm.allreduce(len(snap_nr))
-            ndesired = np.full(size, ntot // size, dtype=np.int64)
-            ndesired[: ntot % size] += 1
-            _, psort = mpi_support.import_virgo_mpi()
-            halos = {name: psort.repartition(values, ndesired, comm=comm) for name, values in halos.items()}
-            self._log(f"redistributed {ntot} haloes evenly across {size} ranks", level=1)
-
-        r_comoving = np.linalg.norm(halos["Lightcone/HaloCentre"], axis=1)
-        expansion_factor = self.__comoving_distance_to_scalefactor(r_comoving) if len(r_comoving) > 0 else np.zeros(0)
-
-        # output halo lightcone and metadata
-        return LightconeOutput(
-            {
-                "Lightcone/HaloCentre": unyt.unyt_array(halos["Lightcone/HaloCentre"], unyt.Mpc),
-                "Lightcone/SnapshotNumber": unyt.unyt_array(halos["Lightcone/SnapshotNumber"], unyt.dimensionless),
-                "InputHalos/HaloCatalogueIndex": unyt.unyt_array(
-                    halos["InputHalos/HaloCatalogueIndex"], unyt.dimensionless
-                ),
-                "InputHalos/SOAPIndex": unyt.unyt_array(halos["InputHalos/SOAPIndex"], unyt.dimensionless),
-                "Lightcone/ExpansionFactor": unyt.unyt_array(expansion_factor, unyt.dimensionless),
-            },
-            metadata,
+        cell_size = boxsize / nr_cells_axis
+        self._log(
+            (
+                f"Observer: requested ({coords(position)}) [Mpc], placed at the nearest cell corner ({coords(corner)}) "
+                f"[Mpc] (cell size {float(np.max(cell_size)):g} [Mpc], {int(np.max(nr_cells_axis))} cells per axis).\nA"
+                f" periodic shift of ({', '.join(str(int(k)) for k in shift)}) cells added to every tile"
+            ),
+            level=1,
         )
 
 
@@ -4011,6 +4032,20 @@ class SnapshotBeam(SnapshotLightcone):
             free_axes.remove(axis)
         self._tile_frame = tile_frame
 
+    @staticmethod
+    def __transverse_basis(beam_vector):
+        """
+        Orthonormal basis (e1, e2) perpendicular to beam_vector, used to place tiles transverse to the line of sight.
+
+        :param  beam_vector:    unit direction vector of the line of sight
+        :type   beam_vector:    numpy.ndarray
+        """
+        reference = np.array([1.0, 0.0, 0.0]) if abs(beam_vector[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+        e1 = np.cross(beam_vector, reference)
+        e1 = e1 / np.linalg.norm(e1)
+        e2 = np.cross(beam_vector, e1)
+        return e1, e2
+
     def _validate_ang_radius_deg(self, ang_radius_deg):
         """
         Raise a TypeError if no angular radius is given and raise a ValueError if it exceeds MAX_BEAM_ANG_RADIUS_DEG.
@@ -4028,20 +4063,6 @@ class SnapshotBeam(SnapshotLightcone):
                 f"angular radius ({ang_radius_deg} [deg]) exceeds the maximum radius of {MAX_BEAM_ANG_RADIUS_DEG} [deg]"
             )
             raise ValueError(radius_error_str)
-
-    @staticmethod
-    def __transverse_basis(beam_vector):
-        """
-        Orthonormal basis (e1, e2) perpendicular to beam_vector, used to place tiles transverse to the line of sight.
-
-        :param  beam_vector:    unit direction vector of the line of sight
-        :type   beam_vector:    numpy.ndarray
-        """
-        reference = np.array([1.0, 0.0, 0.0]) if abs(beam_vector[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
-        e1 = np.cross(beam_vector, reference)
-        e1 = e1 / np.linalg.norm(e1)
-        e2 = np.cross(beam_vector, e1)
-        return e1, e2
 
     def _tiles_intersecting_shell(self, r_min, r_max, boxsize):
         """
@@ -4243,24 +4264,6 @@ class SnapshotBeam(SnapshotLightcone):
             h = unyt.unyt_array.from_astropy(self.cosmo.comoving_distance(z)).to_value("Mpc")
         return h * np.tan(half_angle) * 2
 
-    def beam_diameter(self, z, cosmo=None, use_comoving_dist=False):
-        """
-        Returns the diameter [Mpc] of the beam's cone at a given redshift.
-
-        :param  z:                  redshift, or comoving distance [Mpc] if use_comoving_dist is True
-        :type   z:                  float
-        :param  cosmo:              cosmology to use. If given, it also replaces the lightcone's stored cosmology
-        :type   cosmo:              astropy.cosmology.w0waCDM, SnapshotCosmology or str
-        :param  use_comoving_dist:  if True, z is a comoving distance [Mpc] from the observer, not a redshift
-        :type   use_comoving_dist:  bool
-        """
-        return self._diameter_at_redshift(z, cosmo=cosmo, use_comoving_dist=use_comoving_dist)
-
-    @property
-    def solid_angle(self):
-        """The solid angle [sr] of the beam on the sky, 2 pi (1 - cos(ang_radius))."""
-        return float(2.0 * np.pi * (1.0 - np.cos(np.deg2rad(self.ang_radius_deg))))
-
     def _lattice_tile(self, tile):
         """
         Transform the position of the tile from the beams coordnates (nx, ny, n_los) into the coordaintes of the regular
@@ -4277,6 +4280,24 @@ class SnapshotBeam(SnapshotLightcone):
         :type   tile:   tuple
         """
         return tuple(int(n) for n in self._tile_frame.T @ np.asarray(tile[:3], dtype=np.int64))
+
+    @property
+    def solid_angle(self):
+        """The solid angle [sr] of the beam on the sky, 2 pi (1 - cos(ang_radius))."""
+        return float(2.0 * np.pi * (1.0 - np.cos(np.deg2rad(self.ang_radius_deg))))
+
+    def beam_diameter(self, z, cosmo=None, use_comoving_dist=False):
+        """
+        Returns the comoving diameter [Mpc] of the beam's cone at a given redshift.
+
+        :param  z:                  redshift, or comoving distance [Mpc] if use_comoving_dist is True
+        :type   z:                  float
+        :param  cosmo:              cosmology to use. If given, it also replaces the lightcone's stored cosmology
+        :type   cosmo:              astropy.cosmology.w0waCDM, SnapshotCosmology or str
+        :param  use_comoving_dist:  if True, z is a comoving distance [Mpc] from the observer, not a redshift
+        :type   use_comoving_dist:  bool
+        """
+        return self._diameter_at_redshift(z, cosmo=cosmo, use_comoving_dist=use_comoving_dist)
 
     def get_snapshot_reposition_coords(self, tile, snapshot_sidelengths):
         """
@@ -4388,6 +4409,49 @@ class SnapshotSquareBeam(SnapshotBeam):
             observer_position=observer_position,
         )
 
+    def _describe_geometry(self):
+        """Returns a short str describing the square beam, for the summary of the lightcone."""
+        vector = ", ".join(f"{x:.4f}" for x in np.ravel(self.beam_vec))
+        rotation = f", turned {self.square_rotation_deg:g} deg" if self.square_rotation_deg else ""
+        return f"square beam along ({vector}), {self.ang_side_length_deg:g} deg side{rotation}"
+
+    def _footprint_mask(self, coords, shell_inner, shell_outer, buffer_radius, mask):
+        """
+        Flag the points inside the square pyramid of the beam, between two comoving distances, in mask.
+
+        Returns the mask.
+
+        :param  coords:         Cartesian comoving lightcone coordinates [Mpc], shape (N, 3)
+        :type   coords:         numpy.ndarray
+        :param  shell_inner:    inner comoving distance [Mpc] of the shell
+        :type   shell_inner:    float
+        :param  shell_outer:    outer comoving distance [Mpc] of the shell
+        :type   shell_outer:    float
+        :param  buffer_radius:  distance [Mpc] to extend the boundaries of the shell by
+        :type   buffer_radius:  float
+        :param  mask:           output boolean array, shape (N,)
+        :type   mask:           numpy.ndarray
+        """
+        u, v = self.side_axes
+        tan_half = float(np.tan(0.5 * np.deg2rad(self.ang_side_length_deg)))
+        if _HAVE_NUMBA:
+            _classify_pyramid_numba(
+                coords, self.beam_vec, u, v, tan_half, shell_inner, shell_outer, buffer_radius, mask
+            )
+        else:
+            mask[:] = _classify_pyramid(coords, self.beam_vec, u, v, tan_half, shell_inner, shell_outer, buffer_radius)
+        return mask
+
+    def _validate_ang_radius_deg(self, ang_radius_deg):
+        """
+        The radius through the corners comes from the side length.
+
+        :param  ang_radius_deg: angular radius [deg] of the circle through the square's corners
+        :type   ang_radius_deg: float
+        """
+        if ang_radius_deg is None:
+            raise TypeError("SnapshotSquareBeam needs an angular side length (ang_side_length_deg)")
+
     @staticmethod
     def _checked_side_length(ang_side_length_deg):
         """
@@ -4409,27 +4473,6 @@ class SnapshotSquareBeam(SnapshotBeam):
                 f"{MAX_SQUARE_BEAM_SIDE_DEG:.4g} [deg] (corners {MAX_BEAM_ANG_RADIUS_DEG} [deg] from the axis)"
             )
         return side
-
-    def _validate_ang_radius_deg(self, ang_radius_deg):
-        """
-        The radius through the corners comes from the side length.
-
-        :param  ang_radius_deg: angular radius [deg] of the circle through the square's corners
-        :type   ang_radius_deg: float
-        """
-        if ang_radius_deg is None:
-            raise TypeError("SnapshotSquareBeam needs an angular side length (ang_side_length_deg)")
-
-    @property
-    def side_axes(self):
-        """
-        The unit vectors (u, v) along the two pairs of sides of the square, perpendicular to the beam's axis.
-
-        The beam's transverse axes turned about the axis by square_rotation_deg: u = cos(r) e1 + sin(r) e2 and
-        v = -sin(r) e1 + cos(r) e2, so that u, v and the beam vector are right-handed. Every use of the square's
-        orientation goes through this property.
-        """
-        return self.side_axes_of(self.beam_vec, self.square_rotation_deg)
 
     @staticmethod
     def side_axes_of(beam_vector, square_rotation_deg=0.0):
@@ -4468,42 +4511,26 @@ class SnapshotSquareBeam(SnapshotBeam):
 
         return float(np.degrees(np.arctan2(across @ e2, across @ e1)))
 
-    def _describe_geometry(self):
-        """Returns a short str describing the square beam, for the summary of the lightcone."""
-        vector = ", ".join(f"{x:.4f}" for x in np.ravel(self.beam_vec))
-        rotation = f", turned {self.square_rotation_deg:g} deg" if self.square_rotation_deg else ""
-        return f"square beam along ({vector}), {self.ang_side_length_deg:g} deg side{rotation}"
+    @property
+    def solid_angle(self):
+        """The solid angle [sr] of the square beam on the sky, 4 arcsin(sin^2(side / 2))."""
+        return float(4.0 * np.arcsin(np.sin(0.5 * np.deg2rad(self.ang_side_length_deg)) ** 2))
 
-    def _footprint_mask(self, coords, shell_inner, shell_outer, buffer_radius, mask):
+    @property
+    def side_axes(self):
         """
-        Flag the points inside the square pyramid of the beam, between two comoving distances, in mask.
+        The unit vectors (u, v) along the two pairs of sides of the square, perpendicular to the beam's axis.
 
-        Returns the mask.
-
-        :param  coords:         Cartesian comoving lightcone coordinates [Mpc], shape (N, 3)
-        :type   coords:         numpy.ndarray
-        :param  shell_inner:    inner comoving distance [Mpc] of the shell
-        :type   shell_inner:    float
-        :param  shell_outer:    outer comoving distance [Mpc] of the shell
-        :type   shell_outer:    float
-        :param  buffer_radius:  distance [Mpc] to extend the boundaries of the shell by
-        :type   buffer_radius:  float
-        :param  mask:           output boolean array, shape (N,)
-        :type   mask:           numpy.ndarray
+        The beam's transverse axes turned about the axis by square_rotation_deg: u = cos(r) e1 + sin(r) e2 and
+        v = -sin(r) e1 + cos(r) e2, so that u, v and the beam vector are right-handed. Every use of the square's
+        orientation goes through this property.
         """
-        u, v = self.side_axes
-        tan_half = float(np.tan(0.5 * np.deg2rad(self.ang_side_length_deg)))
-        if _HAVE_NUMBA:
-            _classify_pyramid_numba(
-                coords, self.beam_vec, u, v, tan_half, shell_inner, shell_outer, buffer_radius, mask
-            )
-        else:
-            mask[:] = _classify_pyramid(coords, self.beam_vec, u, v, tan_half, shell_inner, shell_outer, buffer_radius)
-        return mask
+        return self.side_axes_of(self.beam_vec, self.square_rotation_deg)
 
     def beam_side_length(self, z, cosmo=None, use_comoving_dist=False):
         """
-        Returns the side length [Mpc] of the square beam at a given redshift, in the plane perpendicular to its axis.
+        Returns the comoving side length [Mpc] of the square beam at a given redshift, in the plane perpendicular to
+        its axis.
 
         :param  z:                  redshift, or comoving distance [Mpc] along the axis if use_comoving_dist is True
         :type   z:                  float
@@ -4524,7 +4551,8 @@ class SnapshotSquareBeam(SnapshotBeam):
         """
         Returns the diagonal [Mpc] of the square beam at a given redshift.
 
-        The diagonal is the diameter of the circle through the square's corners, in the plane perpendicular to the axis.
+        The diagonal is the comoving diameter of the circle through the square's corners, in the plane perpendicular to
+        the axis.
 
         :param  z:                  redshift, or comoving distance [Mpc] along the axis if use_comoving_dist is True
         :type   z:                  float
@@ -4534,11 +4562,6 @@ class SnapshotSquareBeam(SnapshotBeam):
         :type   use_comoving_dist:  bool
         """
         return super().beam_diameter(z, cosmo=cosmo, use_comoving_dist=use_comoving_dist)
-
-    @property
-    def solid_angle(self):
-        """The solid angle [sr] of the square beam on the sky, 4 arcsin(sin^2(side / 2))."""
-        return float(4.0 * np.arcsin(np.sin(0.5 * np.deg2rad(self.ang_side_length_deg)) ** 2))
 
 
 class SnapshotAllSky(SnapshotLightcone):

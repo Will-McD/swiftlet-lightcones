@@ -202,7 +202,7 @@ The following describes the various tests within `test_snapshot_lightcone_placem
     ``soap_filename``.
 *   A particle type missing from some snapshots adds none from them, and one in none of the snapshots raises a
     ``ValueError`` naming the types there are.
-*   ``Snapshot2Lightcone`` needs the tile, and moves every particle of a snapshot to where the lightcone places it.
+*   ``snapshot_to_lightcone`` needs the tile, and moves every particle of a snapshot to where the lightcone places it.
 *   The ``"fast"`` and ``"precise"`` redshift interpolations (``redshift_interp_method``) place the same particles.
 *   When a new observer position is given it is adjusted to the nearest cell corner, that with the unchanged table
     every lattice point is still placed exactly once, a beam is part of the all-sky lightcone, placing file by file

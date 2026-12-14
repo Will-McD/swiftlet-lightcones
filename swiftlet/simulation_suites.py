@@ -1016,3 +1016,38 @@ class Simulation:
     def z0_snapshot(self):
         """Number of the snapshot at redshift 0."""
         return self.snapshot_number(0.0)
+
+    def box_size(self, snap_nr=None):
+        """
+        Returns the comoving side length of the simulation's box [Mpc] along each axis.
+
+        The side length read from the Headers attributes (``[Header].attrs[BoxSize]``) and checked against the side
+        length expected from the size the top level cells along the axis (``Cells/Meta-data``).
+
+        All values are read from the first file of the snapshot, on disk or remotely.
+
+        :param  snap_nr:    snapshot to read the cell metadata from. If None, the redshift 0 snapshot
+        :type   snap_nr:    int
+        """
+        import unyt
+        from .hdf5stream_reader import open_file
+        from .snapshot_units import unit_registry_from_snapshot
+
+        snap_nr = self.z0_snapshot if snap_nr is None else int(snap_nr)
+        with open_file(self.snapshot_file(snap_nr, 0), self.remote) as snapshot:
+            # get boxsize from Header
+            box = np.broadcast_to(snapshot["Header"].attrs["BoxSize"], 3)  # one value for a cubic box, or three
+            registry = unit_registry_from_snapshot(snapshot)
+            boxsize = unyt.unyt_array(box, "snap_length", registry=registry).to("Mpc")
+            # get boxsize from cells
+            cells = snapshot["Cells/Meta-data"].attrs
+            cell_size = unyt.unyt_array(cells["size"], "snap_length", registry=unit_registry_from_snapshot(snapshot))
+            nr_cells_axis = np.asarray(cells["dimension"])
+            boxsize_from_cells = (cell_size * nr_cells_axis).to("Mpc")
+            # sanity check boxsize with cell size
+            if np.all(np.isclose(boxsize, boxsize_from_cells)) == False:
+                raise ValueError(
+                    f"box size from Snapshot Header attributes ({boxsize}) is not equal to the box size expected from "
+                    f"the snapshots cells size ({boxsize_from_cells})"
+                )
+        return boxsize

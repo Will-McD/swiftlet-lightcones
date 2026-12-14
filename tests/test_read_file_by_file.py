@@ -24,7 +24,7 @@ PROPERTIES = ["ParticleIDs", "Coordinates", "TileIndex"]
 def place_tile_by_tile(lightcone, redshift_range):
     """
     Place the particles of a shell one (snapshot, tile, file) piece at a time, independently of the pipeline: each
-    piece's cells read with h5py, moved into the tile with Snapshot2Lightcone, and cut to the piece's redshift range.
+    piece's cells read with h5py, moved into the tile with snapshot_to_lightcone, and cut to the piece's redshift range.
 
     Returns a dict of the particles placed: SnapshotNumber, TileIndex, ParticleIDs and Coordinates.
     """
@@ -42,7 +42,7 @@ def place_tile_by_tile(lightcone, redshift_range):
             coords = f[PTYPE]["Coordinates"][...][rows] * to_mpc
             ids = f[PTYPE]["ParticleIDs"][...][rows]
 
-        moved = lightcone.Snapshot2Lightcone(spec.snap_nr, coords, spec.tile)
+        moved = lightcone.snapshot_to_lightcone(spec.snap_nr, coords, spec.tile)
         z_min, z_max = z_range[(spec.snap_nr, spec.tile)]
         kept, _ = cut_to_shell(moved, zmin=z_min, zmax=z_max, method="exact", r_tol=0 * unyt.Mpc)
 
