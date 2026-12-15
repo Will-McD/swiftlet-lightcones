@@ -954,8 +954,8 @@ def test_snapshot_only_properties(fake_run_dir, fake_runs, tmp_path):
     for fill in (-1, np.nan):
         rows, beam = place_velocities(snipshot_sim, snapshot_only_properties=[("Velocities", fill)])
         assert_same_particles(rows[:3], (snap_nr, ids, coords))
-        np.testing.assert_array_equal(beam.filled_snapshots(PTYPE, "Velocities"), [75, 76])
-        filled = np.isin(rows[0], beam.filled_snapshots(PTYPE, "Velocities"))
+        np.testing.assert_array_equal(beam.filled_snipshot_numbers(PTYPE, "Velocities"), [75, 76])
+        filled = np.isin(rows[0], beam.filled_snipshot_numbers(PTYPE, "Velocities"))
         np.testing.assert_allclose(rows[3][~filled], velocities[~filled])
         assert beam.lightcone_metadata((0.0, 0.12))["snapshot_only_properties"] == [f"Velocities={fill}"]
 
