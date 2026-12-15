@@ -689,6 +689,46 @@ def _check_observer_position(observer_position):
 ######################################################
 # Metadata class and related functions
 
+# properties every snapshot and snipshot has or SWIFTLET makes
+# not allowed to be snapshot only
+ALWAYS_PRESENT_PROPERTIES = (
+    "Coordinates",
+    "ParticleIDs",
+    "SmoothingLengths",
+    "ExpansionFactors",
+    "SnapshotNumber",
+    "TileIndex",
+)
+
+
+def _check_snapshot_only_properties(snapshot_only_properties):
+    """
+    Returns the snapshot only properties as {property: fill value} (empty for None), checked.
+
+    :param  snapshot_only_properties:   (property, fill value) pairs, e.g. [("DustMassFractions", -1)], or None
+    :type   snapshot_only_properties:   list of tuple
+    """
+    if snapshot_only_properties is None:
+        return {}
+    fills = {}
+    for entry in snapshot_only_properties:
+        if isinstance(entry, str) or not isinstance(entry, (tuple, list)) or len(entry) != 2:
+            raise TypeError(
+                "snapshot_only_properties takes (property, fill value) pairs, e.g. [('DustMassFractions', -1)], "
+                f"not {entry!r}"
+            )
+        name, fill = str(entry[0]), entry[1]
+        if not isinstance(fill, (int, float, np.integer, np.floating)) or isinstance(fill, (bool, np.bool_)):
+            raise TypeError(f"the fill value of {name} must be a number, not {fill!r}")
+        if name in fills:
+            raise ValueError(f"snapshot_only_properties gives {name} twice")
+        fills[name] = fill
+    always = [name for name in fills if name in ALWAYS_PRESENT_PROPERTIES]
+    if always:
+        raise ValueError(f"snapshot_only_properties can't hold {always}: every output has them or SWIFTLET makes them")
+    return fills
+
+
 # the settings recorded with every lightcone output .metadata, what is needed to exactly reproduce the same lightcone
 LIGHTCONE_METADATA_NAMES = (
     "lightcone_type",
@@ -704,6 +744,8 @@ LIGHTCONE_METADATA_NAMES = (
     "ang_side_length_deg",  # a square beam's side length (its ang_radius_deg is the radius through its corners)
     "square_rotation_deg",  # and the angle its sides are turned about its axis
     "redshift_range",  # beam info
+    "skip_snipshots",  # True if only the snapshots were used, the snipshots' redshifts filled by them
+    "snapshot_only_properties",  # "property=fill value", given to the particles of snipshots without the property
     "observer_position",
     "observer_corner",
     "observer_cell_shift",  # observer: position given [Mpc], cell corner used [Mpc], shift of every tile [cells]
@@ -1055,6 +1097,8 @@ class SnapshotLightcone:
         redshift_interp_method="fast",
         redshift_interp_grid_size=3000,
         observer_position=None,
+        skip_snipshots=False,
+        snapshot_only_properties=None,
     ):
         """
         :param  simulation:                 the Simulation (e.g. Simulation.from_label("L1000N1800", "HYDRO_FIDUCIAL")),
@@ -1099,6 +1143,18 @@ class SnapshotLightcone:
                                             replaced by each gather or placing call. If None, the observer is at the
                                             centre of its tile, as before.
         :type   observer_position:          array-like, shape (3,)
+        :param  skip_snipshots:             (COLIBRE only) If True, use only the snapshots and skip Snipshots.
+                                            Snipshots ('Select Output'= 'Snipshot' in output_list.txt) are ignored and
+                                            their redshifts filled by the neighbouring snapshots.
+                                            This has no effect for a simulation without snipshots (e.g. FLAMINGO)
+        :type   skip_snipshots:             bool
+        :param  snapshot_only_properties:   (property, fill value) pairs of the particle properties read only from the
+                                            snapshots, not the snipshots, e.g. [("AveragedStarFormationRates", -1),
+                                            ("DustMassFractions", np.nan)] for COLIBRE gas particles.
+                                            The particles of every snipshot get the fill value for the corresponding
+                                            property, in the units and dytpe of the snapshots. A property missing from
+                                            a snapshot still raises an error. None of none
+        :type   snapshot_only_properties:   list of tuple
         """
         # Check simluation passed is a Simulation object
         self.simulation = check_simulation(simulation, lightcone_type="SnapshotLightcone")
@@ -1115,6 +1171,14 @@ class SnapshotLightcone:
 
         # the simulation's directory must exist, and a snapshot for the cosmology
         self.__check_simulation_directory()
+
+        # only the snapshots, without the snipshots, if asked: see _available_snapshots
+        self.skip_snipshots = bool(skip_snipshots)
+
+        # properties to not read from the snipshots, {property: fill value}
+        self.snapshot_only_properties = _check_snapshot_only_properties(snapshot_only_properties)
+        self._snapshot_only_templates = {}
+        self._filled_snapshots_cache = {}
 
         # which snapshot files and SOAP catalogues exist, found now without raising an error.
         self._available_snapshots()
@@ -1159,12 +1223,13 @@ class SnapshotLightcone:
         self.orientation_table_fingerprint = box_structure.orientation_tables_fingerprint(self._orientation_tables)
 
         # The observer position in the snapshot box, and the corresponding cell corner and periodic shift [cells]
-        # The corner needs the cell grid, so it is found with the first cell metadata read
+        # The corner needs the cell grid, so it is found the first time the cell metadata is read
         self.__observer_snapshot_coords = None
         self.__observer_corner = None
         self.__observer_cell_shift = None
         self.__observer_grid = None  # (cells per axis, box size) the corner was found for
         self.__observer_shifts = {}  # (cells per axis, box size): (corner, shift)
+
         if observer_position is not None:
             self.__observer_snapshot_coords = _check_observer_position(observer_position)
 
@@ -1222,6 +1287,9 @@ class SnapshotLightcone:
         if self.__observer_snapshot_coords is not None:
             position = ", ".join(f"{x:g}" for x in self.__observer_snapshot_coords)
             summary += f", observer position: ({position}) Mpc"
+
+        if self.skip_snipshots:
+            summary += f", snipshots skipped: {len(self.simulation.snipshots)}"
 
         return summary
 
@@ -1321,6 +1389,11 @@ class SnapshotLightcone:
             "redshift_range": None
             if lightcone_redshift_range is None
             else [float(z) for z in lightcone_redshift_range],
+            "skip_snipshots": bool(getattr(self, "skip_snipshots", False)),
+            "snapshot_only_properties": [
+                f"{name}={fill}" for name, fill in getattr(self, "snapshot_only_properties", {}).items()
+            ]
+            or None,
             "observer_position": None,
             "observer_corner": None,
             "observer_cell_shift": None,
@@ -1840,15 +1913,20 @@ class SnapshotLightcone:
         if halo_format not in self._available_snapshot_cache:
             nr_snapshots = len(self.simulation.output_redshifts)
 
+            # update the outputs to look for if the snipshots are skipped
+            outputs = range(nr_snapshots)
+            if self._skipped_snipshots().size:
+                outputs = np.setdiff1d(np.arange(nr_snapshots), self._skipped_snipshots()).tolist()
+
             if halo_format is None:
                 # the snapshots paths
-                paths = [self.simulation.snapshot_file(n, 0) for n in range(nr_snapshots)]
+                paths = {n: self.simulation.snapshot_file(n, 0) for n in outputs}
             else:
                 # the halo catalogues paths
-                paths = [halo_format.format(snap_nr=n) for n in range(nr_snapshots)]
+                paths = {n: halo_format.format(snap_nr=n) for n in outputs}
 
             remote = self.simulation.remote  # on disk or remote
-            available = [n for n, path in enumerate(paths) if hdf5stream_reader.file_exists(path, remote)]
+            available = [n for n, path in paths.items() if hdf5stream_reader.file_exists(path, remote)]
             self._available_snapshot_cache[halo_format] = np.array(available, dtype=int)
 
         return self._available_snapshot_cache[halo_format]
@@ -1880,7 +1958,12 @@ class SnapshotLightcone:
             snapshots, z_ranges = self.__snapshot_coverage(shell_z, halo_format, snapshot_range_tol)
         else:
             snapshots, z_ranges = np.asarray(use_snapshots, dtype=int).reshape(-1), {}
-
+            snipshots = sorted(set(snapshots.tolist()) & set(self._skipped_snipshots().tolist()))
+            if snipshots:
+                raise ValueError(
+                    f"use_snapshots gives snipshots {snipshots}, but this lightcone skips the snipshots "
+                    "(skip_snipshots=True)"
+                )
         # only the snapshots overlapping the shell: catches edge cases and rounding errors that slip through
         in_shell = []
         for snap_nr in snapshots:
@@ -1895,6 +1978,15 @@ class SnapshotLightcone:
             self.__warn_use_snapshots_gaps(shell_z, snapshots)
 
         return snapshots, z_ranges
+
+    def _skipped_snipshots(self):
+        """
+        Returns the numbers of the snipshots left out of the lightcone (empty unless skip_snipshots is True and the
+        simulation's output list marks snipshots).
+        """
+        if not getattr(self, "skip_snipshots", False):
+            return np.zeros(0, dtype=int)
+        return self.simulation.snipshots
 
     def __snapshot_coverage(self, shell_z, halo_format, range_tol, stacklevel=4):
         """
@@ -1913,22 +2005,39 @@ class SnapshotLightcone:
         """
         data_type = "snapshot files" if halo_format is None else "SOAP catalogues"
         label = f"{self.simulation.box_res}/{self.simulation.name}"
+        skipped = set(self._skipped_snipshots().tolist())
         try:
             coverage = snapshot_redshifts.snapshot_coverage(
                 self.simulation.output_redshifts, shell_z, self._available_snapshots(halo_format), range_tol=range_tol
             )
         except ValueError as error:
-            raise ValueError(f"{label}, {data_type}: {error}") from None
+            hint = (
+                "The snipshots are skipped (skip_snipshots=True), so only the snapshots fill the shell. Use the "
+                "snipshots (set skip_snipshots=False) or raise the limit of the allowed redshift between snapshots."
+                if skipped
+                else ""
+            )
+            raise ValueError(f"{label}, {data_type}: {error} {hint}") from None
 
+        # the snipshots skipped on purpose are filled by the snapshots without a warning
+        missing = [n for n in coverage.missing if n not in skipped]
+        if len(missing) < len(coverage.missing):
+            self._log(
+                f"skipping snipshots {[n for n in coverage.missing if n in skipped]}: their redshifts are filled by the"
+                f" snapshots {[int(n) for n in coverage.snapshots]}",
+                level=2,
+            )
         # if missing / filling gaps then give warning
-        if coverage.missing and mpi_support.world_rank() == 0:
+        if missing and mpi_support.world_rank() == 0:
             # snapshots filling the gaps
             filled = "; ".join(
-                f"snapshot {n} by {' and '.join(str(m) for m in by)}" for n, by in coverage.filled_by.items()
+                f"snapshot {n} by {' and '.join(str(m) for m in by)}"
+                for n, by in coverage.filled_by.items()
+                if n not in skipped
             )
-            # warning message: explain gaps + what snapshots fill gaps.
+            # warning message to explain gaps + what snapshots fill gaps.
             warning_str = (
-                f"{label}: the {data_type} of snapshots {coverage.missing} are missing. Filling the gaps with"
+                f"{label}: the {data_type} of snapshots {missing} are missing. Filling the gaps with"
                 f" neighbouring snapshots: {filled}"
             )
             warnings.warn(warning_str, SnapshotGapWarning, stacklevel=stacklevel)
@@ -2176,10 +2285,13 @@ class SnapshotLightcone:
 
         return cell_data
 
-    def __read_cell_ranges(self, infile, ptype, prop, starts, lengths):
+    def __read_cell_ranges(self, infile, ptype, prop, starts, lengths, snap_nr=None, filled=None):
         """
         Returns one property of the particles in ranges of rows of an open snapshot file, as a unyt array in the
         snapshot's units (without the expansion factor of comoving properties).
+
+        A snapshot only property that a snipshot doesn't have is filled with the given fill value instead.
+
 
         :param  infile:     the open snapshot file
         :type   infile:     h5py.File
@@ -2191,9 +2303,24 @@ class SnapshotLightcone:
         :type   starts:     numpy.ndarray
         :param  lengths:    number of rows of each range
         :type   lengths:    numpy.ndarray
+        :param  snap_nr:    the snapshot number of the file, to know if it is a snipshot
+        :type   snap_nr:    int
+        :param  filled:     the names of the properties filled are added to this set
+        :type   filled:     set
         """
+        snipshot = snap_nr is not None and int(snap_nr) in set(self.simulation.snipshots.tolist())
+        if prop in self.snapshot_only_properties and snipshot:  # the fill value, without reading the snipshot
+            if filled is not None:
+                filled.add(prop)
+            return self._fill_snapshot_only(ptype, prop, int(np.sum(lengths)))
+
         if prop not in infile[ptype]:
-            raise ValueError(f"{prop} not found")
+            if prop in self.snapshot_only_properties:
+                raise ValueError(
+                    f"{prop} not found in snapshot {snap_nr}: a snapshot only property must be in the snapshots"
+                )
+            hint = f" (snipshot {snap_nr}: give ({prop!r}, fill value) in snapshot_only_properties)" if snipshot else ""
+            raise ValueError(f"{prop} not found{hint}")
 
         dataset = infile[ptype][prop]
 
@@ -2208,6 +2335,71 @@ class SnapshotLightcone:
         values = sw_units.drop_a_from_comoving_property(values)
 
         return values
+
+    def _snapshot_only_template(self, ptype, prop):
+        """
+        Returns (dtype, shape after the first axis, attributes) of a snapshot only property, from the first snapshot
+        file of the lowest redshift output that has it.
+
+        :param  ptype:  particle type, e.g. "PartType0"
+        :type   ptype:  str
+        :param  prop:   the property, e.g. "DustMassFractions"
+        :type   prop:   str
+        """
+        key = (ptype, prop)
+        if key not in self._snapshot_only_templates:
+            for snap_nr in self._available_snapshots()[::-1]:  # from z = 0, where the outputs are snapshots
+                with self._open_snapshot_file(int(snap_nr), 0) as infile:
+                    if ptype in infile and prop in infile[ptype]:
+                        dataset = infile[ptype][prop]
+                        self._snapshot_only_templates[key] = (dataset.dtype, dataset.shape[1:], dict(dataset.attrs))
+                        break
+            else:
+                raise ValueError(
+                    f"{ptype}/{prop} is not in any of the snapshots and cannot be a snapshot only property"
+                )
+        return self._snapshot_only_templates[key]
+
+    def filled_snipshot_numbers(self, ptype, prop):  # was called filled_snapshots
+        """
+        Returns the numbers of the snipshots whose particles use the fill value from of the
+        corresponding snapshot only property, in increasing order.
+
+        The fill value is in the same units as the snapshot, so it changes when the units are converted
+        (except NaN).
+
+        :param  ptype:  particle type, e.g. "PartType0"
+        :type   ptype:  str
+        :param  prop:   a snapshot only property, e.g. "Temperatures"
+        :type   prop:   str
+        """
+        if prop not in self.snapshot_only_properties:
+            return np.zeros(0, dtype=int)
+        return np.intersect1d(self._available_snapshots(), self.simulation.snipshots).astype(int)
+
+    def _fill_snapshot_only(self, ptype, prop, nr_particles):
+        """
+        Returns the fill value for nr_particles particles of a snapshot only property a snipshot doesn't have, with the
+        dtype, shape and units the snapshots have it in.
+
+        Raises ValueError if the fill value can't be held by the dtype, e.g. NaN or -1 for an unsigned integer.
+
+        :param  ptype:          particle type, e.g. "PartType0"
+        :type   ptype:          str
+        :param  prop:           the property, e.g. "Temperatures"
+        :type   prop:           str
+        :param  nr_particles:   number of particles
+        :type   nr_particles:   int
+        """
+        dtype, trailing_shape, attrs = self._snapshot_only_template(ptype, prop)
+        fill = self.snapshot_only_properties[prop]
+        if np.issubdtype(dtype, np.integer):
+            info = np.iinfo(dtype)
+            if not (np.isfinite(fill) and float(fill).is_integer() and info.min <= fill <= info.max):
+                raise ValueError(f"{ptype}/{prop} is {dtype}: its fill value can't be {fill!r}")
+        values = np.full((nr_particles,) + tuple(trailing_shape), fill, dtype=dtype)
+        units = sw_units.units_from_attributes(attrs, self.unit_registry)
+        return sw_units.drop_a_from_comoving_property(unyt.unyt_array(values, units))
 
     def _cell_data(self, snap_nr, cache):
         """
@@ -3111,8 +3303,16 @@ class SnapshotLightcone:
                 del coordinates
 
                 # the other properties, read once for the ranges holding a particle kept by any use
+                filled = set()
                 other, indices = self.__read_kept_ranges(
-                    infile, shell.ptype, file_properties, range_offsets, range_lengths, [rows for _, rows, _ in placed]
+                    infile,
+                    shell.ptype,
+                    file_properties,
+                    range_offsets,
+                    range_lengths,
+                    [rows for _, rows, _ in placed],
+                    snap_nr=plan.snap_nr,
+                    filled=filled,
                 )
 
                 # each batches copies of its kept particles, hand out one batch at a time
@@ -3121,7 +3321,7 @@ class SnapshotLightcone:
                         batch_number,
                         use,
                         self.__piece_data(
-                            plan.snap_nr, use, new_coords, coordinate_units, other, index, property_names
+                            plan.snap_nr, use, new_coords, coordinate_units, other, index, property_names, filled
                         ),
                     )
                 del other, placed
@@ -3238,7 +3438,9 @@ class SnapshotLightcone:
 
         return placed
 
-    def __read_kept_ranges(self, infile, ptype, properties, range_offsets, range_lengths, kept_rows):
+    def __read_kept_ranges(
+        self, infile, ptype, properties, range_offsets, range_lengths, kept_rows, snap_nr=None, filled=None
+    ):
         """
         Read properties once for the ranges of a batch that hold a kept particle.
 
@@ -3257,6 +3459,10 @@ class SnapshotLightcone:
         :type   range_lengths:  numpy.ndarray
         :param  kept_rows:      rows of the batch kept, a set per use
         :type   kept_rows:      list
+        :param  snap_nr:        the snapshot number of the file, for the snapshot only properties
+        :type   snap_nr:        int
+        :param  filled:         the names of the snapshot only properties filled are added to this set
+        :type   filled:         set
         """
         range_block_start = np.cumsum(range_lengths) - range_lengths  # where each range starts in the batch
         all_kept = np.concatenate(kept_rows) if kept_rows else np.zeros(0, dtype=np.int64)
@@ -3265,7 +3471,9 @@ class SnapshotLightcone:
         used_block_start = np.cumsum(range_lengths[used]) - range_lengths[used]
         # dict to fill with particle properties
         values = {
-            prop: self.__read_cell_ranges(infile, ptype, prop, range_offsets[used], range_lengths[used])
+            prop: self.__read_cell_ranges(
+                infile, ptype, prop, range_offsets[used], range_lengths[used], snap_nr=snap_nr, filled=filled
+            )
             for prop in properties
         }
 
@@ -3277,7 +3485,7 @@ class SnapshotLightcone:
 
         return values, indices
 
-    def __piece_data(self, snap_nr, use, new_coords, coordinate_units, other, index, property_names):
+    def __piece_data(self, snap_nr, use, new_coords, coordinate_units, other, index, property_names, filled=()):
         """
         Returns the particles one batch of cells kept as a dict of arrays per property, with SnapshotNumber.
 
@@ -3295,6 +3503,8 @@ class SnapshotLightcone:
         :type   index:              numpy.ndarray
         :param  property_names:     particle properties to return (TileIndex is filled in, not read)
         :type   property_names:     list
+        :param  filled:             snapshot only properties filled with their fill value (not rotated)
+        :type   filled:             set
         """
         data = {}
         for prop in property_names:
@@ -3306,7 +3516,7 @@ class SnapshotLightcone:
                     np.tile(np.asarray(use.tile, dtype=np.int32), (len(new_coords), 1)), "dimensionless"
                 )
 
-            elif prop == "Velocities":  # the same rotation and reflection as the coordinates, no shift
+            elif prop == "Velocities" and prop not in filled:  # the rotation and reflection of the coordinates
                 values = other[prop][index]
                 data[prop] = unyt.unyt_array(self._transform_snapshot_vectors(values.value, use.tile), values.units)
 
@@ -3940,6 +4150,8 @@ class SnapshotBeam(SnapshotLightcone):
         redshift_interp_method="fast",
         redshift_interp_grid_size=3000,
         observer_position=None,
+        skip_snipshots=False,
+        snapshot_only_properties=None,
     ):
         """
 
@@ -3984,6 +4196,18 @@ class SnapshotBeam(SnapshotLightcone):
                                             replaced by each gather or placing call. If None, the observer is at the
                                             centre of its tile, as before.
         :type   observer_position:          array-like, shape (3,)
+        :param  skip_snipshots:             (COLIBRE only) If True, use only the snapshots and skip Snipshots.
+                                            Snipshots ('Select Output'= 'Snipshot' in output_list.txt) are ignored and
+                                            their redshifts filled by the neighbouring snapshots.
+                                            This has no effect for a simulation without snipshots (e.g. FLAMINGO)
+        :type   skip_snipshots:             bool
+        :param  snapshot_only_properties:   (property, fill value) pairs of the particle properties read only from the
+                                            snapshots, not the snipshots, e.g. [("AveragedStarFormationRates", -1),
+                                            ("DustMassFractions", np.nan)] for COLIBRE gas particles.
+                                            The particles of every snipshot get the fill value for the corresponding
+                                            property, in the units and dytpe of the snapshots. A property missing from
+                                            a snapshot still raises an error. None of none
+        :type   snapshot_only_properties:   list of tuple
         """
         # check beam vector and angular radius is passed, the angular radius will be checked by _validate_ang_radius_deg
         if beam_vector is None:
@@ -4003,6 +4227,8 @@ class SnapshotBeam(SnapshotLightcone):
             redshift_interp_method=redshift_interp_method,
             redshift_interp_grid_size=redshift_interp_grid_size,
             observer_position=observer_position,
+            skip_snipshots=skip_snipshots,
+            snapshot_only_properties=snapshot_only_properties,
         )
 
         # set up orthonormal basis perpendicular to beam_vec, used to place tiles transverse to the line of sight once
@@ -4345,6 +4571,8 @@ class SnapshotSquareBeam(SnapshotBeam):
         redshift_interp_grid_size=3000,
         observer_position=None,
         square_rotation_deg=0.0,
+        skip_snipshots=False,
+        snapshot_only_properties=None,
     ):
         """
         :param  simulation:                 the Simulation (e.g. Simulation.from_label("L1000N1800", "HYDRO_FIDUCIAL")),
@@ -4385,6 +4613,18 @@ class SnapshotSquareBeam(SnapshotBeam):
                                             sides along the transverse axes. Angles 90 apart give the same square, with
                                             its side_axes swapped.
         :type   square_rotation_deg:        float
+        :param  skip_snipshots:             (COLIBRE only) If True, use only the snapshots and skip Snipshots.
+                                            Snipshots ('Select Output'= 'Snipshot' in output_list.txt) are ignored and
+                                            their redshifts filled by the neighbouring snapshots.
+                                            This has no effect for a simulation without snipshots (e.g. FLAMINGO)
+        :type   skip_snipshots:             bool
+        :param  snapshot_only_properties:   (property, fill value) pairs of the particle properties read only from the
+                                            snapshots, not the snipshots, e.g. [("AveragedStarFormationRates", -1),
+                                            ("DustMassFractions", np.nan)] for COLIBRE gas particles.
+                                            The particles of every snipshot get the fill value for the corresponding
+                                            property, in the units and dytpe of the snapshots. A property missing from
+                                            a snapshot still raises an error. None of none
+        :type   snapshot_only_properties:   list of tuple
         """
         if beam_vector is None:
             raise TypeError("SnapshotSquareBeam needs a beam_vector, the direction of the line of sight")
@@ -4407,6 +4647,8 @@ class SnapshotSquareBeam(SnapshotBeam):
             redshift_interp_method=redshift_interp_method,
             redshift_interp_grid_size=redshift_interp_grid_size,
             observer_position=observer_position,
+            skip_snipshots=skip_snipshots,
+            snapshot_only_properties=snapshot_only_properties,
         )
 
     def _describe_geometry(self):
@@ -4577,6 +4819,8 @@ class SnapshotAllSky(SnapshotLightcone):
         redshift_interp_method="fast",
         redshift_interp_grid_size=3000,
         observer_position=None,
+        skip_snipshots=False,
+        snapshot_only_properties=None,
     ):
         """
 
@@ -4617,6 +4861,18 @@ class SnapshotAllSky(SnapshotLightcone):
                                             replaced by each gather or placing call. If None, the observer is at the
                                             centre of its tile, as before.
         :type   observer_position:          array-like, shape (3,)
+        :param  skip_snipshots:             (COLIBRE only) If True, use only the snapshots and skip Snipshots.
+                                            Snipshots ('Select Output'= 'Snipshot' in output_list.txt) are ignored and
+                                            their redshifts filled by the neighbouring snapshots.
+                                            This has no effect for a simulation without snipshots (e.g. FLAMINGO)
+        :type   skip_snipshots:             bool
+        :param  snapshot_only_properties:   (property, fill value) pairs of the particle properties read only from the
+                                            snapshots, not the snipshots, e.g. [("AveragedStarFormationRates", -1),
+                                            ("DustMassFractions", np.nan)] for COLIBRE gas particles.
+                                            The particles of every snipshot get the fill value for the corresponding
+                                            property, in the units and dytpe of the snapshots. A property missing from
+                                            a snapshot still raises an error. None of none
+        :type   snapshot_only_properties:   list of tuple
         """
         # pass all info to SnapshotLightcone class.
         super().__init__(
@@ -4630,6 +4886,8 @@ class SnapshotAllSky(SnapshotLightcone):
             redshift_interp_method=redshift_interp_method,
             redshift_interp_grid_size=redshift_interp_grid_size,
             observer_position=observer_position,
+            skip_snipshots=skip_snipshots,
+            snapshot_only_properties=snapshot_only_properties,
         )
 
     def _validate_ang_radius_deg(self, ang_radius_deg):

@@ -53,6 +53,7 @@ __all__ = [
     "read_suite_file",
     "write_suite_file",
     "read_output_list",
+    "read_output_selection",
     "write_output_list",
     "output_redshifts",
     "FLAMINGO",
@@ -81,6 +82,9 @@ _PATH_FIELDS = {
     "snapshot_format": ({"snap_nr", "file_nr"}, {"snap_nr"}),
     "soap_format": ({"snap_nr"}, {"snap_nr"}),
 }
+
+# the Select Output of the outputs that are snipshots (compared without case), see Simulation.snipshots
+SNIPSHOT_SELECTION = "snipshot"
 
 
 def _format_fields(path_format):
@@ -181,6 +185,62 @@ def _parse_output_list(lines, path):
     return tuple(redshifts)
 
 
+# the Select Output of the outputs that are snipshots (compared without case), see Simulation.snipshots
+
+
+@lru_cache(maxsize=None)
+def _read_output_selection_file(path):
+    """Read the Select Output column of an output list once, and cache it."""
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"no output list at {path}")
+    with open(path, "r") as infile:
+        return _parse_output_selection(list(infile), path)
+
+
+def _parse_output_selection(lines, path):
+    """
+    Returns the 'Select Output' column of the output list (e.g. "Snapshot" or "Snipshot"), as a tuple in order
+    of snapshot number, or None if the output list has no Select Output column.
+
+    :param  lines:  the lines of the file
+    :type   lines:  list
+    :param  path:   path of the file, for the error messages
+    :type   path:   str
+    """
+    lines = [line.strip() for line in lines if line.strip()]
+    if not lines or not lines[0].startswith("#"):
+        raise ValueError(f"{path}: an output list starts with a header line, e.g. '# Redshift'")
+
+    columns = [column.strip().lower() for column in lines[0].lstrip("#").split(",")]
+    if "select output" not in columns[1:]:
+        return None
+    column = columns.index("select output")
+
+    selections = []
+    for line in lines[1:]:
+        if line.startswith("#"):
+            continue
+        fields = [field.strip() for field in line.split(",")]
+        if len(fields) <= column or not fields[column]:
+            raise ValueError(f"{path}: no Select Output on the line {line!r}")
+        selections.append(fields[column])
+    return tuple(selections)
+
+
+def read_output_selection(path):
+    """
+    Read the 'Select Output' column of a SWIFT output list (COLIBRE only).
+
+    Returns an array of the selection names, in order of snapshot number, or None if the output list has no Select
+    Output column (e.g. FLAMINGO).
+
+    :param  path:   path of the output list, e.g. <simulation directory>/output_list.txt
+    :type   path:   str or os.PathLike
+    """
+    selections = _read_output_selection_file(os.path.abspath(os.fspath(path)))
+    return None if selections is None else np.array(selections, dtype=object)
+
+
 def _as_pairs(name, mapping):
     """Returns a dict of names as a sorted tuple of (str, str) pairs, so a suite can be hashed."""
     items = mapping.items() if isinstance(mapping, dict) else mapping
@@ -240,6 +300,7 @@ def write_output_list(path, redshifts, select_output=None):
             outfile.writelines(f"{z:f}, {selection}\n" for z, selection in zip(redshifts, select_output))
 
     _read_output_list_file.cache_clear()
+    _read_output_selection_file.cache_clear()
 
 
 ###################################################################################################
@@ -937,6 +998,36 @@ class Simulation:
     def output_list(self):
         """Path of the simulation's SWIFT output list, in its directory unless the suite gives an absolute path."""
         return os.path.join(self.directory, self.suite.output_list)
+
+    @cached_property
+    def output_selection(self):
+        """
+        'Select Output' columns of each output (e.g. "Snapshot" or "Snipshot" for COLIBRE), in order of snapshot number,
+        None if the output list has no 'Select Output' column (e.g. FLAMINGO).
+
+        """
+        if self.remote is None:
+            selections = _read_output_selection_file(os.path.abspath(self.output_list))
+        else:
+            from .hdf5stream_reader import read_text
+
+            selections = _parse_output_selection(read_text(self.output_list, self.remote), self.output_list)
+
+        if selections is not None and len(selections) != len(self.output_redshifts):
+            raise ValueError(f"{self.output_list}: the 'Select Output' column has a different length to the redshifts")
+        return None if selections is None else np.array(selections, dtype=object)
+
+    @property
+    def snipshots(self):
+        """
+        Numbers of the outputs that are snipshots, in increasing order.
+
+        Empty if the output list has no 'Select Output' column, as for FLAMINGO.
+        """
+        selections = self.output_selection
+        if selections is None:
+            return np.zeros(0, dtype=int)
+        return np.flatnonzero([str(name).lower() == SNIPSHOT_SELECTION for name in selections]).astype(int)
 
     # make sure to cache output redshifts once read
     @cached_property

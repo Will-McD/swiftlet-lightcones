@@ -130,6 +130,8 @@ max-doc-length = 120
 [tool.codespell]
 skip = "*.yaml,*.txt,*.hdf5,*.ipynb,*.log,./logs,./docs/_build,./docs/api/generated,./data,./example_outputs"# words codespell flags that are correct here: add to this list, comma-separated
 ignore-words-list = "nd,ans,clen,ons"
+# links are not spell checked
+ignore-regex = "https?://[^\\s>`]+"
 check-filenames = true
 
 [tool.interrogate]

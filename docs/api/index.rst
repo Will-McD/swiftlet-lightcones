@@ -33,6 +33,7 @@ The main classes and functions for accessing the snapshots and halo catalogues o
 
    ~simulation_suites.Simulation
    ~simulation_suites.read_output_list
+   ~simulation_suites.read_output_selection
    ~snapshot_cosmology.SnapshotCosmology
 
 

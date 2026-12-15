@@ -26,6 +26,7 @@ from swiftlet.simulation_suites import (
     write_suite_file,
     output_redshifts,
     read_output_list,
+    read_output_selection,
     suite_for_label,
     write_output_list,
 )
@@ -298,6 +299,31 @@ def test_output_list_formats(tmp_path):
         (tmp_path / name).write_text(text)
         with pytest.raises(ValueError, match=match):
             read_output_list(tmp_path / name)
+
+
+def test_output_selection(tmp_path):
+    """
+    Test the Select Output column of COLIBRE's output list is read (snapshots and snipshots), FLAMINGO's has none, and
+    a row without a selection fails.
+    """
+    selection = read_output_selection(OUTPUT_LISTS / "colibre.txt")
+    assert len(selection) == 128 and selection[0] == "Snapshot" and selection[1] == "Snipshot"
+    assert (selection == "Snapshot").sum() == 36 and (selection == "Snipshot").sum() == 92
+    assert read_output_selection(OUTPUT_LISTS / "flamingo_L1.txt") is None
+
+    sim = dataclasses.replace(Simulation.from_label("L0200N1504", "Thermal"), directory=str(tmp_path))
+    shutil.copy(OUTPUT_LISTS / "colibre.txt", sim.output_list)
+    np.testing.assert_array_equal(sim.snipshots, np.flatnonzero(selection == "Snipshot"))
+    assert 127 not in sim.snipshots and sim.output_selection[sim.z0_snapshot] == "Snapshot"
+
+    flamingo = dataclasses.replace(Simulation.from_label("L1000N1800", "HYDRO_FIDUCIAL"), directory=str(tmp_path / "f"))
+    os.makedirs(flamingo.directory)
+    shutil.copy(OUTPUT_LISTS / "flamingo_L1.txt", flamingo.output_list)
+    assert flamingo.output_selection is None and len(flamingo.snipshots) == 0
+
+    (tmp_path / "gap.txt").write_text("# Redshift, Select Output\n1.0, Snapshot\n0.5\n0.0, Snapshot\n")
+    with pytest.raises(ValueError, match="no Select Output on the line '0.5'"):
+        read_output_selection(tmp_path / "gap.txt")
 
 
 def test_write_output_list(tmp_path):
