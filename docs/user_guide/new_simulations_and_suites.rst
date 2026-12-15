@@ -352,8 +352,10 @@ For FLAMINGO simulations the top of the file will look like:
   9.51
 
 
-The output lists for COLIBRE have a second column, ``Select Output``, which is ignored. Snapshots and  snipshots are
-numbered together, and we treat snipshots as snapshots because both are used to populate the lightcone the same way:
+The output lists for COLIBRE have a second column, ``Select Output``. Snapshots and snipshots are numbered together,
+and by default we treat snipshots as snapshots because both are used to populate the lightcone the same way (see
+:ref:`snipshots` to use only the snapshots):
+
 
 .. code-block:: text
 
@@ -377,6 +379,9 @@ These output lists can be accessed through a :class:`Simulation` object or direc
     output_redshifts(sim)                 # the same
     output_redshifts("/path/to/output_list.txt")   # or from the path of an output list
     read_output_list("/path/to/output_list.txt")   # the same
+
+    sim.output_selection                  # the Select Output values, None without that column (i.e. FLAMINGO)
+    sim.snipshots                         # numbers of the snipshots, empty for FLAMINGO
 
 
 Alternatively a list of scale factors (header ``# Scale Factor``) can also be read. The redshifts must decrease with

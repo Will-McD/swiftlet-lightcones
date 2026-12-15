@@ -222,6 +222,106 @@ the maximum redshift of a lightcone for these simulations. For a maximum snapsho
 to :math:`z=5.0` and :math:`10`, respectively.
 
 
+.. _snipshots:
+
+Snipshots
+^^^^^^^^^
+
+COLIBRE writes snipshots between its snapshots, which are indicated in the ``Select Output`` column of the
+output lists (see `output list table <https://arxiv.org/src/2508.21126v2/anc/output_list.txt>`_), and are used by
+default, exactly the same way as snapshots. Snipshots include less particles and do not
+have all of the particle properties stored for snapshots
+(see `output properties <https://arxiv.org/src/2508.21126v2/anc/output_properties.pdf>`_).
+
+The current iteration of :class:`SnapshotLightcone` and all of its subclasses will raise a error if the requested
+particle properties that are not present in the snapshot or snipshot particle data it is trying to read.
+There are two methods to get around this:
+
+#.  Use the ``skip_snipshots`` parameter to only use the snapshots to build lightcones. When ``skip_snipshots=True``,
+    the snipshots are treated as missing on purpose and the snapshots cover the redshift range of the skipped snipshots,
+    the same way as any snapshot. No :class:`SnapshotGapWarning` is given for the missing snipshots
+    (a snapshot really missing on disk is still warned about).
+#.  Indicate which particle properties are ``snapshot_only_properties``. When building a lightcone properties listed as
+    ``snapshot_only_properties`` will only be read from snapshots and not from snipshots. The snipshot particles will be
+    given a user defined fill value for these properties.
+
+
+.. _skipping-snipshots:
+
+The snipshots can be skipped:
+
+.. skip: next "needs the COLIBRE simulation"
+
+.. code-block:: python
+
+    sim = Simulation.from_label("L0100N0752", "THERMAL_AGN_m7")
+    sim.snipshots                                   # the snipshots that will be skipped out
+
+    beam = SnapshotSquareBeam(sim, (0, 0, 1), ang_side_length_deg=0.9, skip_snipshots=True)
+
+
+
+When skipping snipshotsa it is recorded in the lightcone's ``.metadata`` as ``skip_snipshots``.
+For a simulation without snipshots, such as FLAMINGO,  ``skip_snipshots`` has no effect.
+
+
+.. caution::
+
+    **Without the Snipshots, the snapshots are further apart in redshift.** For COLIBRE they are 0.1 apart below
+    :math:`z = 1`, 0.25 up to :math:`z = 3` and 0.5 up to :math:`z = 5`, so the default limit (spacings must be below
+    0.1, see :ref:`max-snapshot-spacing`) stops any lightcone with a snapshot above :math:`z = 1` before any data is
+    read. :envvar:`SWIFTLET_MAX_SNAPSHOT_SPACING` must be raised above the spacing of the snapshots in the lightcones
+    redshift range, with the larger discontinuities between snapshots that come with it.
+
+
+
+.. _snapshot-only-properties:
+
+To keep the snipshots particles in the lightcone and still read properties that are stored
+only for snapshots, pass a list of the property names and fill value pairs
+``snapshot_only_properties = [(property, fill value)]`` . The fill values are what the snipshots use for the paired
+properties when defining the lightcone:
+
+.. skip: next "needs the COLIBRE simulation"
+
+.. code-block:: python
+
+    beam = SnapshotSquareBeam(
+        sim, (0, 0, 1), ang_side_length_deg=0.9, snapshot_only_properties=[
+            ("AveragedStarFormationRates", -1), ("DustMassFractions", np.nan)
+            ]
+    )
+
+    gas = beam.place_snapshot_particles_in_shell(
+        (0.001, 3.0), ["Masses", "AveragedStarFormationRates", "DustMassFractions"], "PartType0"
+        )["PartType0"]
+
+    # get the fill values "AveragedStarFormationRates" for the snipshot particles
+    fill_vals = np.isin(
+        gas["SnapshotNumber"].value, beam.filled_snipshot_numbers("PartType0", "AveragedStarFormationRates")
+        )
+
+The particles of every snipshot get the fill value paired with the property, without the property being read from the
+snipshot. The fill value **takes the snapshot's dtype, shape and units** for the listed properties, so the arrays of
+every snapshot join up. Because the fill values must match the snapshot properties dtype, an integer property can't
+take NaN or a fraction, this raises a ``ValueError`` when the first snipshot is read.
+
+ .. important::
+    **The fill value is given in the units of the snapshot units and subject to unit conversions**, except for NaN
+    values.
+    e.g. ``snapshot_only_properties = [(Velocities, -1)]`` means that the velocities are filled with -1 in internal
+    velocity units not km/s and will change if the units are converted. So if the velocities are transformed from
+    internal velocity units to cm/s then the fill values will reflect this.
+
+
+
+
+
+``snapshot_only_properties`` only applies to snipshots, a property missing from a snapshot still raises a
+``ValueError``. Moreover, properties every output has (``Coordinates``, ``ParticleIDs`` and ``SmoothingLengths`` where
+applicable) or that SWIFTLET makes (``SnapshotNumber``, ``ExpansionFactors``,  ``TileIndex``) can't be listed either.
+
+
 .. _placing-files-one-at-a-time:
 
 Placing files one at a time
@@ -560,7 +660,7 @@ Each call makes its own record of what its gather step found, so nothing is carr
     :ref:`observer-position`).
 *   The cell metadata of the snapshots (read from each snapshot's file 0 by the gather step) is kept between calls, so
     the next shell, particle type or the haloes reuse what was read. With MPI it is read on rank 0 and sent to the
-    other ranks. :meth:`Snapshot2Lightcone <SnapshotLightcone.Snapshot2Lightcone>` uses it too.
+    other ranks. :meth:`snapshot_to_lightcone <SnapshotLightcone.snapshot_to_lightcone>` uses it too.
     :meth:`clear_cache <SnapshotLightcone.clear_cache>` drops it, e.g. to free its memory after a large shell, or if the
     snapshots change on disk.
 *   The MPI communicator (``comm``) of a call is passed to the methods that use it and never stored, so a serial call

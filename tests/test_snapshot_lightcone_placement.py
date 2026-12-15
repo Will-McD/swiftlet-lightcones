@@ -562,25 +562,25 @@ def test_serial_after_mpi(fake_runs):
 @pytest.mark.parametrize("beam_vector, ang_radius_deg", [(None, None), ((1, 2, 3), 20.0)], ids=["all_sky", "beam"])
 def test_snapshot_to_lightcone(fake_runs, beam_vector, ang_radius_deg):
     """
-    Test that Snapshot2Lightcone needs the tile, and moves the particles of a snapshot to where the lightcone places
+    Test that snapshot_to_lightcone needs the tile, and moves the particles of a snapshot to where the lightcone places
     them.
     """
     lightcone = new_lightcone(HALO_SIM, beam_vector, "cube", ang_radius_deg=ang_radius_deg)
 
     with pytest.raises(TypeError, match="tile"):
-        lightcone.Snapshot2Lightcone(76, np.zeros((1, 3)))
+        lightcone.snapshot_to_lightcone(76, np.zeros((1, 3)))
 
     placed = lightcone.place_snapshot_particles_in_shell((0.05, 0.15), ["ParticleIDs"], particle_types=PTYPE)[PTYPE]
     snap_nr = placed["SnapshotNumber"].value.astype(int)
     ids = placed["ParticleIDs"].value.astype(int)
     coords = placed["Coordinates"].to_value("Mpc")
 
-    # where Snapshot2Lightcone moves each particle, in every tile its snapshot fills
+    # where snapshot_to_lightcone moves each particle, in every tile its snapshot fills
     moved_to = {}
 
     for record in lightcone.last_shell.pieces:
         box_ids, box_pos = read_fake_snapshot(HALO_SIM, record.snap_nr)
-        moved = lightcone.Snapshot2Lightcone(record.snap_nr, box_pos, tile=record.tile)
+        moved = lightcone.snapshot_to_lightcone(record.snap_nr, box_pos, tile=record.tile)
 
         assert moved.shape == box_pos.shape
 
@@ -621,9 +621,9 @@ def test_cell_data_kept_for_the_last_shell(fake_runs):
     assert set(shell.cell_data) <= set(shell.snapshots.tolist()) | {shell.cell_snapshot}
     assert len(lightcone.place_halos_in_shell((0.05, 0.15), halo_format=fake_runs)["Lightcone/SnapshotNumber"]) > 0
 
-    # Snapshot2Lightcone works for any snapshot, without keeping what it reads
+    # snapshot_to_lightcone works for any snapshot, without keeping what it reads
     kept = set(lightcone.last_shell.cell_data)
-    moved = lightcone.Snapshot2Lightcone(70, np.zeros((1, 3)), tile=(0, 0, 0))
+    moved = lightcone.snapshot_to_lightcone(70, np.zeros((1, 3)), tile=(0, 0, 0))
     assert moved.shape == (1, 3) and set(lightcone.last_shell.cell_data) == kept
 
     lightcone.clear_cache()
@@ -838,6 +838,167 @@ def test_missing_soap_catalogue_filled_with_a_warning(fake_run_dir, fake_runs):
     assert len(halos["Lightcone/SnapshotNumber"]) > 0
     assert set(halos["Lightcone/SnapshotNumber"].value.astype(int).tolist()) == {76}
     assert lightcone.last_shell.cell_snapshot == 76
+
+
+def lattice_with_snipshots(tmp_path, snipshots):
+    """
+    The fake simulations lattice, with an output list marking the given outputs as snipshots.
+    """
+    simulation = Simulation.from_label(BOX_RES, LATTICE_SIM)
+    selection = ["Snipshot" if n in snipshots else "Snapshot" for n in range(len(OUTPUT_REDSHIFTS))]
+    write_output_list(tmp_path / OUTPUT_LIST_NAME, OUTPUT_REDSHIFTS, selection)
+    return simulation.with_paths(output_list=str(tmp_path / OUTPUT_LIST_NAME))
+
+
+@pytest.mark.parametrize("kind", ["particles", "halos"])
+def test_skip_snipshots(fake_run_dir, fake_runs, tmp_path, monkeypatch, kind):
+    """
+    Test that skip_snipshots results in only snapshots being used and each lattice point is placed exactly once, no
+    SnapshotGapWarning is given for the snipshots left out, and the metadata records it.
+    """
+    simulation = lattice_with_snipshots(tmp_path, snipshots={74, 76})
+    np.testing.assert_array_equal(simulation.snipshots, [74, 76])
+    redshift_range, beam_vector, ang_radius_deg = (0.0, 0.18), (0, 0, 1), 25.0
+
+    def lightcone(skip):
+        return snapshot_lightcone.SnapshotBeam(
+            simulation, beam_vector=beam_vector, ang_radius_deg=ang_radius_deg, verbose=0, skip_snipshots=skip
+        )
+
+    # without the snipshots the snapshots are 0.1 apart: the default limit stops it before anything is read
+    with pytest.raises(ValueError, match="snipshots are skipped"):
+        lightcone(True).gather_files(PTYPE, redshift_range)
+
+    monkeypatch.setenv("SWIFTLET_MAX_SNAPSHOT_SPACING", "0.15")
+    skipping = lightcone(True)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        rows = place_lattice(skipping, redshift_range, kind, fake_run_dir)
+    assert not [w for w in caught if issubclass(w.category, snapshot_lightcone.SnapshotGapWarning)]
+
+    snap_nr, _, coords = rows
+    assert set(snap_nr.tolist()) <= {73, 75, 77} and 75 in snap_nr and 77 in snap_nr
+    r_range = [Cosmology.COSMO.comoving_distance(z).to_value("Mpc") for z in redshift_range]
+    expected = np.unique(lattice_index(lattice_in_shell(*r_range, beam_vector, ang_radius_deg)), axis=0)
+    placed, counts = np.unique(lattice_index(coords), axis=0, return_counts=True)
+    assert np.all(counts == 1)
+    np.testing.assert_array_equal(placed, expected)
+    assert skipping.lightcone_metadata(redshift_range)["skip_snipshots"] is True
+
+    # keeping them, the snipshots fill their own redshifts
+    keeping = lightcone(False)
+    with pytest.warns(UserWarning, match="above the default"):  # the limit set above
+        assert {74, 76} <= set(place_lattice(keeping, redshift_range, kind, fake_run_dir)[0].tolist())
+    assert keeping.lightcone_metadata(redshift_range)["skip_snipshots"] is False
+
+
+def test_skip_snipshots_with_use_snapshots_and_without_snipshots(fake_run_dir, fake_runs, tmp_path):
+    """
+    Test that a snipshot given with use_snapshots fails when the snipshots are skipped, and that skip_snipshots
+    changes nothing for a simulation whose output list has no snipshots.
+    """
+    simulation = lattice_with_snipshots(tmp_path, snipshots={76})
+    lightcone = snapshot_lightcone.SnapshotBeam(
+        simulation, beam_vector=(0, 0, 1), ang_radius_deg=25.0, verbose=0, skip_snipshots=True
+    )
+    with pytest.raises(ValueError, match="use_snapshots gives snipshots \\[76\\]"):
+        lightcone.gather_files(PTYPE, (0.0, 0.1), use_snapshots=[75, 76, 77])
+
+    flamingo = Simulation.from_label(BOX_RES, LATTICE_SIM)
+    assert flamingo.output_selection is None and len(flamingo.snipshots) == 0
+    rows = {}
+    for skip in (False, True):
+        beam = snapshot_lightcone.SnapshotBeam(
+            flamingo, beam_vector=(0, 0, 1), ang_radius_deg=25.0, verbose=0, skip_snipshots=skip
+        )
+        rows[skip] = particle_rows(place_particles(beam, (0.0, 0.12)))
+    assert_same_particles(rows[False], rows[True])
+
+
+def lattice_without_velocities_in(fake_run_dir, tmp_path, snap_nr, snipshots):
+    """
+    A copy of the lattice simulation's snapshots without Velocities in one output, with an output list marking the
+    given outputs as snipshots.
+    """
+    snapshots = tmp_path / "snapshots"
+    shutil.copytree(fake_run_dir / BOX_RES / LATTICE_SIM / "snapshots", snapshots)
+    for filename in (snapshots / f"flamingo_{snap_nr:04d}").glob("*.hdf5"):
+        with h5py.File(filename, "r+") as f:
+            del f[PTYPE]["Velocities"]
+    return lattice_with_snipshots(tmp_path, snipshots).with_paths(
+        snapshot_format=str(snapshots / "flamingo_{snap_nr:04d}" / "flamingo_{snap_nr:04d}.{file_nr}.hdf5")
+    )
+
+
+def place_velocities(simulation, **kwargs):
+    """Returns the rows (snapshot, ID, position) and velocities of the lattice placed in a beam to z = 0.12, sorted."""
+    beam = snapshot_lightcone.SnapshotBeam(simulation, beam_vector=(1, 2, 3), ang_radius_deg=25.0, verbose=0, **kwargs)
+    particles = beam.place_snapshot_particles_in_shell(
+        (0.0, 0.12), property_names=["ParticleIDs", "Coordinates", "Velocities"], particle_types=PTYPE
+    )[PTYPE]
+    return particle_rows(particles, velocities=True), beam
+
+
+def test_snapshot_only_properties(fake_run_dir, fake_runs, tmp_path):
+    """
+    Test that the particles of every snipshot get the fill value of a snapshot only property, whether the snipshot has
+    the property or not, and the snapshots are read as usual.
+    """
+    (snap_nr, ids, coords, velocities), _ = place_velocities(Simulation.from_label(BOX_RES, LATTICE_SIM))
+    assert {75, 76, 77} <= set(snap_nr.tolist())
+
+    snipshot_sim = lattice_without_velocities_in(fake_run_dir, tmp_path / "snipshot", 76, snipshots={75, 76})
+    with pytest.raises(ValueError, match="Velocities not found \\(snipshot 76: give \\('Velocities', fill value\\)"):
+        place_velocities(snipshot_sim)
+
+    for fill in (-1, np.nan):
+        rows, beam = place_velocities(snipshot_sim, snapshot_only_properties=[("Velocities", fill)])
+        assert_same_particles(rows[:3], (snap_nr, ids, coords))
+        np.testing.assert_array_equal(beam.filled_snipshot_numbers(PTYPE, "Velocities"), [75, 76])
+        filled = np.isin(rows[0], beam.filled_snipshot_numbers(PTYPE, "Velocities"))
+        np.testing.assert_allclose(rows[3][~filled], velocities[~filled])
+        assert beam.lightcone_metadata((0.0, 0.12))["snapshot_only_properties"] == [f"Velocities={fill}"]
+
+        # the fill value is in the snapshot's units (converted above to km/s, where -1 is no longer -1)
+        raw = beam.place_snapshot_particles_in_shell((0.0, 0.12), ["Velocities"], PTYPE)[PTYPE]
+        in_snipshot = np.isin(raw["SnapshotNumber"].value, [75, 76])
+        assert np.isin([75, 76], raw["SnapshotNumber"].value).all()
+        np.testing.assert_array_equal(raw["Velocities"].value[in_snipshot], fill)
+        assert np.all(np.isfinite(raw["Velocities"].value[~in_snipshot]))
+        assert not np.any(raw["Velocities"].value[~in_snipshot] == fill)
+
+    # a fill value an integer property can't hold is refused when it's needed
+    for dtype, fill in ((np.int32, np.nan), (np.uint32, -1), (np.int64, 0.5)):
+        _, beam = place_velocities(snipshot_sim, snapshot_only_properties=[("Velocities", fill)])
+        beam._snapshot_only_templates[(PTYPE, "Velocities")] = (np.dtype(dtype), (3,), {})
+        with pytest.raises(ValueError, match=f"Velocities is {np.dtype(dtype)}: its fill value can't be"):
+            beam.place_snapshot_particles_in_shell((0.0, 0.12), ["Velocities"], PTYPE)
+
+    # a snapshot (not a snipshot) without it is an error, as are properties every output has
+    snapshot_sim = lattice_without_velocities_in(fake_run_dir, tmp_path / "snapshot", 76, snipshots=set())
+    with pytest.raises(ValueError, match="not found in snapshot 76: a snapshot only property must be in the snapshots"):
+        place_velocities(snapshot_sim, snapshot_only_properties=[("Velocities", -1)])
+    with pytest.raises(ValueError, match="can't hold \\['Coordinates'\\]"):
+        place_velocities(snapshot_sim, snapshot_only_properties=[("Coordinates", -1)])
+
+
+@pytest.mark.parametrize(
+    "given, error, match",
+    [
+        (["Velocities"], TypeError, "takes \\(property, fill value\\) pairs"),
+        ([("Velocities",)], TypeError, "takes \\(property, fill value\\) pairs"),
+        ([("Velocities", "-1")], TypeError, "fill value of Velocities must be a number"),
+        ([("Velocities", True)], TypeError, "fill value of Velocities must be a number"),
+        ([("Velocities", -1), ("Velocities", 0)], ValueError, "gives Velocities twice"),
+        ([("SmoothingLengths", -1)], ValueError, "can't hold"),
+    ],
+)
+def test_snapshot_only_properties_checked(given, error, match):
+    """Test the (property, fill value) pairs of snapshot_only_properties are checked."""
+    with pytest.raises(error, match=match):
+        snapshot_lightcone._check_snapshot_only_properties(given)
+    fills = snapshot_lightcone._check_snapshot_only_properties([("Temperatures", -1), ("Densities", np.nan)])
+    assert list(fills) == ["Temperatures", "Densities"] and fills["Temperatures"] == -1 and np.isnan(fills["Densities"])
 
 
 @pytest.mark.parametrize("kind", ["particles", "halos"])
@@ -1834,7 +1995,7 @@ def expected_placements_by_tile(lightcone, sim_name, beam_vector, ang_radius_deg
 
     for record in lightcone.last_shell.pieces:
         box_ids, box_pos = read_fake_snapshot(sim_name, record.snap_nr)
-        coords = lightcone.Snapshot2Lightcone(record.snap_nr, box_pos, tile=record.tile)
+        coords = lightcone.snapshot_to_lightcone(record.snap_nr, box_pos, tile=record.tile)
         r = np.linalg.norm(coords, axis=1)
         r_in, r_out = Cosmology.COSMO.comoving_distance(list(record.z_range)).to_value("Mpc")
 
@@ -2202,12 +2363,12 @@ def test_observer_at_the_nearest_cell_corner(
     )
     assert lightcone.observer_snapshot_coords == (OBSERVER, None)
 
-    at_observer = lightcone.Snapshot2Lightcone(SNAPSHOTS[-1], [OBSERVER_CORNER], observer_tile(orientation_lock))
+    at_observer = lightcone.snapshot_to_lightcone(SNAPSHOTS[-1], [OBSERVER_CORNER], observer_tile(orientation_lock))
     np.testing.assert_allclose(at_observer, 0.0, atol=1e-6)
     assert lightcone.observer_snapshot_coords == (OBSERVER, approx(OBSERVER_CORNER))
 
     # a point one cell from the corner is one cell from the observer
-    near = lightcone.Snapshot2Lightcone(
+    near = lightcone.snapshot_to_lightcone(
         SNAPSHOTS[-1], [np.add(OBSERVER_CORNER, (CELL_SIZE, 0.0, 0.0))], observer_tile(orientation_lock)
     )
     np.testing.assert_allclose(np.linalg.norm(near), CELL_SIZE, rtol=1e-6)
@@ -2230,7 +2391,7 @@ def test_observer_corner_ties_and_wrapping(fake_runs, position, corner):
     outside = np.any(np.asarray(position) < 0.0) or np.any(np.asarray(position) >= BOXSIZE)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        lightcone.Snapshot2Lightcone(SNAPSHOTS[-1], [corner], (0, 0, 0))
+        lightcone.snapshot_to_lightcone(SNAPSHOTS[-1], [corner], (0, 0, 0))
     assert any("outside the snapshot box" in str(w.message) for w in caught) == outside
     assert lightcone.observer_snapshot_coords == (tuple(float(x) for x in position), approx(corner))
 

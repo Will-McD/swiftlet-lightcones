@@ -259,7 +259,7 @@ if __name__ == "__main__":
             )[ptype]
 
         # check the halo is where it is expected in the beam, i.e. in tile (0, 0, 0), which is not re-oriented
-        beam_centre = square_beam.Snapshot2Lightcone(snap_nr, halo["SOAPCentre"][None, :], tile=(0, 0, 0))[0]
+        beam_centre = square_beam.snapshot_to_lightcone(snap_nr, halo["SOAPCentre"][None, :], tile=(0, 0, 0))[0]
         if not np.allclose(beam_centre, offset, atol=1e-4):
             raise RuntimeError(f"halo placed at {beam_centre} in the square beam, expected {offset}")
 
