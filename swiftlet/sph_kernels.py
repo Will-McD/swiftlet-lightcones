@@ -34,6 +34,7 @@ __all__ = [
     "KERNELS",
     "get_kernel",
     "kernel_from_snapshot",
+    "kernel_of_simulation",
     "ProjectedKernel",
     "WENDLAND_C2",
     "QUARTIC_SPLINE",

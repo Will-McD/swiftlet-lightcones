@@ -24,6 +24,7 @@ dependencies = [
     "numba",
     "matplotlib",
     "pyyaml",
+    "psutil"
 ]
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]

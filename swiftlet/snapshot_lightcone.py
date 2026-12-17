@@ -643,6 +643,7 @@ MAX_BEAM_ANG_RADIUS_DEG = 60.01
 MAX_SQUARE_BEAM_SIDE_DEG = float(
     2.0 * np.degrees(np.arctan(np.tan(np.deg2rad(MAX_BEAM_ANG_RADIUS_DEG)) / np.sqrt(2.0)))
 )
+# ###MAX_SQUARE_BEAM_SIDE_DEG #= #float(##2.0 *## MAX_BEAM_ANG_RADIUS_DEG)
 
 # random primes used for offsets of selecting rotation, reflection and periodic shifts about each axis when creating
 # new snapshot boxes
@@ -662,7 +663,7 @@ class SnapshotGapWarning(UserWarning):
 
 
 ######################################################
-# observer position / repositioning functions and global variables
+# observer and beam position / repositioning functions
 
 
 def _check_observer_position(observer_position):
@@ -4581,9 +4582,9 @@ class SnapshotSquareBeam(SnapshotBeam):
         :param  beam_vector:                direction vector of the line of sight as an array of 3 floats
         :type   beam_vector:                numpy.ndarray
         :param  ang_side_length_deg:        angular side length [deg] of the square: the angle between two opposite
-                                            faces, measured through the beam's axis. At most MAX_SQUARE_BEAM_SIDE_DEG
-                                            (about 101.5), so that its corners are at most MAX_BEAM_ANG_RADIUS_DEG from
-                                            the axis.
+                                            faces, measured through the beam's axis with a maximum set so the diagonal
+                                            (MAX_SQUARE_BEAM_SIDE_DEG, approx 100 [deg]) is equal to the max diameter
+                                            allowed for a circular beam (120 [deg])
         :type   ang_side_length_deg:        float
         :param  orientation_seed:           seed used to select the rotation, reflection and periodic shift of each box
                                             tile
