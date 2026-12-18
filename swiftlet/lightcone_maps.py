@@ -61,6 +61,7 @@ import os
 import numpy as np
 import h5py
 import json
+import copy
 import healpy as hp
 import unyt
 import psutil
@@ -72,6 +73,7 @@ try:
     _HAVE_NUMBA = True
 except ImportError:
     _HAVE_NUMBA = False
+    prange = range
 
 from .sph_kernels import ProjectedKernel, SPHKernel, get_kernel, kernel_of_simulation
 from .simulation_suites import Simulation
@@ -87,6 +89,9 @@ __all__ = [
     "shifted_beam_vector",
     "make_healpix_map",
     "make_beam_map",
+    "make_tile_maps",
+    "add_to_tiles",
+    "new_kernel_sums",
     "geometry_from_attributes",
     "list_maps",
     "get_angular_hsml",
@@ -140,6 +145,13 @@ def _warn(m, category):
         frame, level = frame.f_back, level + 1
     warnings.warn(m, category, stacklevel=level)
 
+
+######
+# 1) number of bands (or groupings) of columns of a grid for a map per thread
+# 2) number of columns of a particle's kernel found by one task, i.e. how many threads can share a particle with a large
+# smoothing length
+# 3) the max values of a kernel of a batch of particles held kept while the particles are being added to the map.
+TILES_SPLIT_GLOBALS = (4, 16, 2**24)
 
 # the most pixels along each side of a beam map filled, larger maps will be made of several smaller ones
 MAX_GRID_NPIX = 16384
@@ -249,14 +261,21 @@ def get_angular_hsml(coords, hsml):
 
 
 class HealpixGeometry:
-    """Find pixels of an all-sky HEALPix map and their on-sky vectors."""
+    """
+    Find pixels of an all-sky HEALPix map and their on-sky vectors.
 
-    def __init__(self, nside, nest=False):
+    A tile is a range of the map's pixels (pixel_range = (first, end)) as whole rings in the ring ordered map (i.e.
+    a band of colatitudes).
+    """
+
+    def __init__(self, nside, nest=False, pixel_range=None):
         """
         :param  nside:  HEALPix resolution of the map
         :type   nside:  int
         :param  nest:   If True, the nested pixel ordering, otherwise ring
         :type   nest:   bool
+        :param  pixel_range:    the pixels of a tile, (first, end): pixels first to end - 1. If None, the whole map
+        :type   pixel_range:    tuple of two ints
         """
         import healpy as hp
 
@@ -265,28 +284,133 @@ class HealpixGeometry:
         if not hp.isnsideok(self.nside):
             raise ValueError(f"nside must be a power of 2, not {nside}")
         self.nest = bool(nest)
-        self.npix = hp.nside2npix(self.nside)  # the number of pixels, as healpy names it
-        self.nr_pixels = self.npix
+        self.npix = hp.nside2npix(self.nside)  # the number of pixels of the whole map, as healpy names it
         self.pixel_radius = hp.max_pixrad(self.nside)  # largest angle [radian] from a pixel's centre to its corners
         self.pixel_area = hp.nside2pixarea(self.nside)  # [steradian]
-        self.shape = (self.npix,)
+
+        first, end = (0, self.npix) if pixel_range is None else (int(p) for p in pixel_range)
+        if not 0 <= first < end <= self.npix:
+            raise ValueError(
+                f"pixel_range must be within the {self.npix} pixels of nside {self.nside}, not {pixel_range}"
+            )
+
+        self.pixel_range = (first, end)
+        self.nr_pixels = end - first  # total pixels are defined for the tile
+        self.shape = (self.nr_pixels,)
 
     def __repr__(self):  # noqa: D105
-        return f"HEALPix nside {self.nside} ({'nest' if self.nest else 'ring'})"
+        whole = self.pixel_range == (0, self.npix)
+        return f"HEALPix nside {self.nside} ({'nest' if self.nest else 'ring'})" + (
+            "" if whole else f" pixels {self.pixel_range[0]} to {self.pixel_range[1] - 1}"
+        )
 
     def __eq__(self, other):  # noqa: D105
+        return isinstance(other, HealpixGeometry) and (other.nside, other.nest, other.pixel_range) == (
+            self.nside,
+            self.nest,
+            self.pixel_range,
+        )
+
+    def same_lattice(self, other):
+        """
+        Returns True if the other maps pixels have the same nside and ordering (ring or nested).
+
+        :param  other:  the other map's geometry
+        :type   other:  HealpixGeometry
+        """
         return isinstance(other, HealpixGeometry) and (other.nside, other.nest) == (self.nside, self.nest)
+
+    def offset_in(self, other):
+        """
+        Returns where this tile sits within the whole map or another tile.
+
+        The position is returned as the index of its first pixel in the larger map (or tile),
+        so ``other_values[i:i + nr_pixels]`` are its pixels.
+
+        :param  other:  the tile or map containing this one
+        :type   other:  HealpixGeometry
+        """
+        if not self.same_lattice(other):
+            raise ValueError(f"{self!r} is not of the same pixels as {other!r}")
+        if not other.pixel_range[0] <= self.pixel_range[0] < self.pixel_range[1] <= other.pixel_range[1]:
+            raise ValueError(f"{self!r} is not inside {other!r}")
+        return self.pixel_range[0] - other.pixel_range[0]
+
+    def ring_starts(self):
+        """Returns the first pixel (in the ring ordering) of each ring of the whole map, and the number of pixels."""
+        rings = np.arange(1, 4 * self.nside)  # get number of rings from nside
+        north = np.minimum(rings, 4 * self.nside - rings)  # use the poles for consistent alignment
+        per_ring = np.where(north < self.nside, 4 * north, 4 * self.nside)
+        return np.concatenate([[0], np.cumsum(per_ring)])
+
+    def tiles(self, nr_tiles):
+        """
+        Returns nr_tiles tiles of the map (or of this tile), each its own range of its pixels, with about the same
+        number of pixels each.
+
+        Use whole rings in ring ordered maps (bands of colatitude) and equal ranges in the nest ordered maps.
+
+        :param  nr_tiles:   the number of tiles
+        :type   nr_tiles:   int
+        """
+        nr_tiles = int(nr_tiles)
+        first, end = self.pixel_range
+
+        if not 1 <= nr_tiles <= end - first:
+            raise ValueError(f"nr_tiles must be between 1 and the {end - first} pixels, not {nr_tiles}")
+
+        wanted = first + np.round(np.arange(1, nr_tiles) * ((end - first) / nr_tiles)).astype(np.int64)
+
+        if not self.nest:
+            # the ring boundaries nearest the even split, inside the range
+            starts = self.ring_starts()
+            starts = starts[(starts > first) & (starts < end)]
+            if len(starts) + 1 < nr_tiles:
+                raise ValueError(f"{self!r} has fewer than {nr_tiles} rings")
+
+            # split at a later ring as small tiles of few rings could share one
+            nearest = np.argmin(np.abs(starts[:, None] - wanted[None, :]), axis=0)
+            nearest = np.minimum(nearest, len(starts) - len(nearest) + np.arange(len(nearest)))
+
+            for k in range(1, len(nearest)):
+                nearest[k] = max(nearest[k], nearest[k - 1] + 1)
+
+            wanted = starts[nearest]
+        edges = np.concatenate([[first], wanted, [end]])
+        return [HealpixGeometry(self.nside, self.nest, (a, b)) for a, b in zip(edges[:-1], edges[1:])]
+
+    def colatitude_range(self):
+        """Returns the smallest and largest colatitudes [radian] of the pixels centres."""
+        first, end = self.pixel_range
+        if self.nest:
+            return 0.0, np.pi  # a range of nested pixels: not followed here
+        theta = self._hp.pix2ang(self.nside, np.array([first, end - 1]), nest=False)[0]
+        return float(theta.min()), float(theta.max())
 
     __hash__ = None
 
     def attributes(self):
         """Returns the map's geometry as attributes to write with it, see geometry_from_attributes."""
-        return {"geometry": "HEALPix", "nside": self.nside, "ordering": "NEST" if self.nest else "RING"}
+        return {
+            "geometry": "HEALPix",
+            "nside": self.nside,
+            "ordering": "NEST" if self.nest else "RING",
+            "pixel_range": np.array(self.pixel_range),
+        }
 
     def check_fillable(self):
         """Do nothing: any HEALPix map can be filled with particles (MAX_GRID_NPIX is for beam grids)."""
 
-    def check_lightcone(self, metadata, stacklevel=5):
+    def check_lightcone(self, metadata):
+        """
+        Accept particles of any lightcone,  this is not necessary for HEALPix maps and is only a method that should be
+        used for the beams.
+
+        :param  metadata:   the lightcone's metadata
+        :type   metadata:   dict
+        """
+
+    def warn_coverage(self, metadata, stacklevel=5):
         """
         Warn about lightcones covering less than MIN_HEALPIX_SKY_FRACTION of the sky (0.45 by default).
 
@@ -303,14 +427,14 @@ class HealpixGeometry:
             return
         solid_angle = lightcone_solid_angle(metadata)
         if solid_angle is None or solid_angle < (1.0 - 1e-9) * MIN_HEALPIX_SKY_FRACTION * 4.0 * np.pi:
-            covers = "" if solid_angle is None else f"covers {solid_angle / (4.0 * np.pi):.1%} of the sky,"
+            covers = "an unknown part" if solid_angle is None else f"{solid_angle / (4.0 * np.pi):.1%}"
             warning_str = (
-                f"HEALPix maps are all-sky and your lightcone covers only {solid_angle / (4.0 * np.pi):.2%} of the sky,"
-                f" meaning a majority of the map will be empty pixels and the lightcones footprint might not be visible"
+                f"HEALPix maps are all-sky and your {lightcone_type} lightcone covers {covers} of the sky, "
+                f"meaning a majority of the map will be empty pixels and the lightcones footprint might not be visible"
             )
             _warn(warning_str, MapCoverageWarning)
 
-    def deposit(self, map_values, coordinates, values, angular_hsml=None, projected=None, chunk_size=None):
+    def deposit(self, map_values, coordinates, values, angular_hsml=None, projected=None, chunk_size=None, totals=None):
         """
         Add (in place) the values of particles to the map.
 
@@ -326,9 +450,18 @@ class HealpixGeometry:
         :type   projected:      swiftlet.sph_kernels.ProjectedKernel
         :param  chunk_size:     number of smoothed particles weighted at once. If None, DEPOSIT_CHUNK_SIZE
         :type   chunk_size:     int
+        :param  totals:         sum of each particle's kernel over all its pixels, see deposit_healpix
+        :type   totals:         numpy.ndarray
         """
         deposit_healpix(
-            map_values, self, self.unit_vectors(coordinates), values, angular_hsml, projected, chunk_size=chunk_size
+            map_values,
+            self,
+            self.unit_vectors(coordinates),
+            values,
+            angular_hsml,
+            projected,
+            chunk_size=chunk_size,
+            totals=totals,
         )
 
     def unit_vectors(self, coords):
@@ -387,6 +520,14 @@ class BeamGridGeometry:
     within ``|x|, |y| <= r``.
     The grid is centred on the axis, with square pixels of pixel_size in x and y.
 
+    The whole grid is a window of a lattice of pixels in the projection. Pixel (i, j) of the lattice covers
+    ``i * pixel_size <= x < (i + 1) * pixel_size`` (the same applies to y), i and j are whole numbers, or whole numbers
+    and a half for a grid centred on the axis with an odd number of pixels.
+    The grid made by the constructor is centred on the axis, where window gives other windows of the same lattice whose
+    pixels line up with it.
+
+    first_pixel is the lattice index of the window's first pixel along x and y, and shape its number of pixels.
+
     The SPH kernel is evaluated at the true angle between each particle and pixel centre (no flat sky approximation),
     and the pixels' solid angles are exact (pixel_area), so the map is correct for beams of any size.
     """
@@ -438,20 +579,14 @@ class BeamGridGeometry:
                 f"{pixel_size_deg}"
             )
 
-        self.half_width_deg = tuple(float(h) for h in half)
         self.pixel_size_deg = float(pixel_size_deg)
         self.pixel_size = np.deg2rad(self.pixel_size_deg)  # [radian]
-        self.shape = tuple(int(np.ceil(2.0 * np.deg2rad(h) / self.pixel_size - 1e-9)) for h in half)
-        self.nr_pixels = self.shape[0] * self.shape[1]
-
-        # edges of the pixels [radian], centred on the axis
-        self.x_edges = (np.arange(self.shape[0] + 1) - 0.5 * self.shape[0]) * self.pixel_size
-        self.y_edges = (np.arange(self.shape[1] + 1) - 0.5 * self.shape[1]) * self.pixel_size
-
-        if max(abs(self.x_edges).max(), abs(self.y_edges).max()) >= 0.5 * np.pi:
-            raise ValueError("the map must be within 90 deg of the beam's axis")
 
         self.pixel_radius = self.pixel_size / np.sqrt(2.0)  # from a pixel's centre to its corners, near the axis
+
+        # centred on the axis
+        shape = tuple(int(np.ceil(2.0 * np.deg2rad(h) / self.pixel_size - 1e-9)) for h in half)
+        self._set_window((-0.5 * shape[0], -0.5 * shape[1]), shape)
 
         # the beam's shape, for in_beam: a circle, a square, or not given (the whole grid)
         if beam_radius_deg is not None and beam_side_deg is not None:
@@ -461,6 +596,134 @@ class BeamGridGeometry:
                 raise ValueError(f"{name} must be positive, not {value}")
         self.beam_radius_deg = None if beam_radius_deg is None else float(beam_radius_deg)
         self.beam_side_deg = None if beam_side_deg is None else float(beam_side_deg)
+
+    def _set_window(self, first_pixel, shape):
+        """
+        Set the window of the lattice the grid covers with the first pixel along each axis and the number of pixels.
+
+        :param  first_pixel:    lattice index of the first pixel along x and y (whole, or whole and a half)
+        :type   first_pixel:    tuple of two floats
+        :param  shape:          number of pixels along x and y
+        :type   shape:          tuple of two ints
+        """
+        first_pixel = tuple(float(f) for f in first_pixel)
+        shape = tuple(int(n) for n in shape)  # make sure its a reaadable tuple
+
+        if any(2.0 * f != np.round(2.0 * f) for f in first_pixel) or min(shape) < 1:
+            raise ValueError(
+                f"a window starts at whole (or whole and a half) pixels and has at least one pixel along each side, "
+                f"not first_pixel {first_pixel} and shape {shape}"
+            )
+
+        self.first_pixel = first_pixel
+        self.shape = shape
+        self.nr_pixels = shape[0] * shape[1]
+
+        # edges of the pixels [radian]
+        self.x_edges = (first_pixel[0] + np.arange(shape[0] + 1)) * self.pixel_size
+        self.y_edges = (first_pixel[1] + np.arange(shape[1] + 1)) * self.pixel_size
+        if max(abs(self.x_edges).max(), abs(self.y_edges).max()) >= 0.5 * np.pi:
+            raise ValueError("the map must be within 90 deg of the beam's axis")
+
+    @property
+    def half_width_deg(self):
+        """The largest angles [deg] of the grid from the beam's axis along x and y."""
+        return tuple(max(abs(f), abs(f + n)) * self.pixel_size_deg for f, n in zip(self.first_pixel, self.shape))
+
+    def window(self, first_pixel, shape):
+        """
+        Returns another window of the grid's lattice (same projection, pixels and beam shape), e.g. a tile of the grid
+        or a larger grid around it.
+
+        :param  first_pixel:    lattice index of the window's first pixel along x and y, see BeamGridGeometry
+        :type   first_pixel:    tuple of two floats
+        :param  shape:          number of pixels of the window along x and y
+        :type   shape:          tuple of two ints
+        """
+        window = copy.copy(self)
+        window._set_window(first_pixel, shape)
+        if not self.same_lattice(window):
+            raise ValueError(
+                f"a window of this grid starts a whole number of pixels from its first pixel {self.first_pixel}, not "
+                f"at {window.first_pixel}"
+            )
+        return window
+
+    def same_lattice(self, other):
+        """
+        Returns True if the other grid is a window of the same lattice, i.e. the same projection (beam axis and side
+        axes) and pixels and its pixels line up with this grid's.
+
+        :param  other:  the other grid
+        :type   other:  BeamGridGeometry
+        """
+        return (
+            isinstance(other, BeamGridGeometry)
+            and np.isclose(other.pixel_size_deg, self.pixel_size_deg, rtol=1e-12)
+            and np.allclose(other.beam_vector, self.beam_vector, atol=1e-12)
+            and all(np.allclose(a, b, atol=1e-12) for a, b in zip(other.side_axes, self.side_axes))
+            and all(float(a - b).is_integer() for a, b in zip(other.first_pixel, self.first_pixel))
+        )
+
+    def offset_in(self, other):
+        """
+        Returns the index of the first pixel along each axis, showng where this grid is in another grid of the same
+        lattice containing it.
+
+        The index of its first pixel in the other grid along x and y, so ``other_values[i:i + nx, j:j + ny]`` are its
+        pixels.
+
+        :param  other:  the grid containing this one
+        :type   other:  BeamGridGeometry
+        """
+        if not self.same_lattice(other):
+            raise ValueError(f"{self!r} is not a window of the same lattice as {other!r}")
+
+        offset = tuple(int(a - b) for a, b in zip(self.first_pixel, other.first_pixel))
+
+        if min(offset) < 0 or any(o + n > m for o, n, m in zip(offset, self.shape, other.shape)):
+            raise ValueError(f"{self!r} is not inside {other!r}")
+
+        return offset
+
+    def tiles(self, max_npix=None, nr_tiles=None):
+        """
+        Returns the tiles of the grid.
+
+        The tiles within the larger grid are windows of its lattice covering it, each its own part of the grid, in order
+        along x then y (the first tiles along y at the first x).
+
+        :param  max_npix:   the most pixels along each side of a tile (the tiles are as even as they can be). If None
+                            and nr_tiles is None, MAX_GRID_NPIX, the largest grid filled with particles
+        :type   max_npix:   int
+        :param  nr_tiles:   number of tiles along x and y, in place of max_npix
+        :type   nr_tiles:   tuple of two ints
+        """
+        if max_npix is not None and nr_tiles is not None:
+            raise TypeError("give max_npix or nr_tiles, not both")
+
+        if nr_tiles is None:
+            max_npix = MAX_GRID_NPIX if max_npix is None else int(max_npix)
+
+            if max_npix < 1:
+                raise ValueError(f"max_npix must be at least 1, not {max_npix}")
+
+            nr_tiles = tuple(-(-n // max_npix) for n in self.shape)
+        nr_tiles = tuple(int(t) for t in nr_tiles)
+
+        if any(not 1 <= t <= n for t, n in zip(nr_tiles, self.shape)):
+            raise ValueError(f"nr_tiles must be between 1 and the grid's shape {self.shape}, not {nr_tiles}")
+
+        edges = [np.linspace(0, n, t + 1).astype(int) for n, t in zip(self.shape, nr_tiles)]
+
+        return [
+            self.window(
+                (self.first_pixel[0] + edges[0][a], self.first_pixel[1] + edges[1][b]),
+                (edges[0][a + 1] - edges[0][a], edges[1][b + 1] - edges[1][b]),
+            )
+            for a in range(nr_tiles[0])
+            for b in range(nr_tiles[1])
+        ]
 
     @classmethod
     def from_metadata(cls, metadata, pixel_size_deg, padding_deg=0.0):
@@ -489,20 +752,20 @@ class BeamGridGeometry:
         return cls(metadata["beam_vector"], half + padding_deg, pixel_size_deg, side_axes=axes, **shape)
 
     def __repr__(self):  # noqa: D105
+        centred = self.first_pixel == (-0.5 * self.shape[0], -0.5 * self.shape[1])
         return (
             f"beam grid {self.shape[0]} x {self.shape[1]} of {self.pixel_size_deg:g} deg pixels along "
             f"{tuple(round(float(x), 4) for x in self.beam_vector)}"
+            + ("" if centred else f" from pixel {tuple(self.first_pixel)}")
             + (f", beam radius {self.beam_radius_deg:g} deg" if self.beam_radius_deg is not None else "")
             + (f", beam side {self.beam_side_deg:g} deg" if self.beam_side_deg is not None else "")
         )
 
     def __eq__(self, other):  # noqa: D105
         return (
-            isinstance(other, BeamGridGeometry)
+            self.same_lattice(other)
             and other.shape == self.shape
-            and np.isclose(other.pixel_size_deg, self.pixel_size_deg, rtol=1e-12)
-            and np.allclose(other.beam_vector, self.beam_vector, atol=1e-12)
-            and all(np.allclose(a, b, atol=1e-12) for a, b in zip(other.side_axes, self.side_axes))
+            and other.first_pixel == self.first_pixel
             and (other.beam_radius_deg, other.beam_side_deg) == (self.beam_radius_deg, self.beam_side_deg)
         )
 
@@ -532,11 +795,11 @@ class BeamGridGeometry:
         Maps covering a large area of with a higher resolution should be made of several smaller maps instead.
         """
         if self.npix > MAX_GRID_NPIX:
-            width = max(2.0 * h for h in self.half_width_deg)
+            width = self.npix * self.pixel_size_deg
             raise ValueError(
-                f"a beam grid of {self.shape[0]} x {self.shape[1]} pixels is too large to fill with particles: at most "
-                f"{MAX_GRID_NPIX} pixels along a side. Use pixels of at least {width / MAX_GRID_NPIX:.3g} deg for this "
-                f"{width:g} deg grid, or make several smaller maps of parts of it"
+                f"a grid of {self.shape[0]} x {self.shape[1]} pixels is too large to fill with particles. Use less than"
+                f" {MAX_GRID_NPIX} pixels along a side. For this grids current side length ({width:g} deg) use pixels "
+                f"of at least {width / MAX_GRID_NPIX:.3g} deg, or fill its tiles (tiles) one at a time"
             )
 
     @property
@@ -604,7 +867,8 @@ class BeamGridGeometry:
             "geometry": "beam grid",
             "beam_vector": self.beam_vector,
             "side_axes": np.array(self.side_axes),
-            "half_width_deg": np.array(self.half_width_deg),
+            "first_pixel": np.array(self.first_pixel),
+            "shape": np.array(self.shape),
             "pixel_size_deg": self.pixel_size_deg,
             "beam_radius_deg": "none" if self.beam_radius_deg is None else self.beam_radius_deg,
             "beam_side_deg": "none" if self.beam_side_deg is None else self.beam_side_deg,
@@ -630,7 +894,7 @@ class BeamGridGeometry:
             if not np.allclose(beam, self.beam_vector, atol=1e-9):
                 raise ValueError(f"the particles are of a beam along {beam.tolist()}, not the map's {self!r}")
 
-    def deposit(self, map_values, coordinates, values, angular_hsml=None, projected=None, chunk_size=None):
+    def deposit(self, map_values, coordinates, values, angular_hsml=None, projected=None, chunk_size=None, totals=None):
         """
         Add (in place) the values of particles, smoothed with the projected SPH kernel, to the map.
 
@@ -655,6 +919,10 @@ class BeamGridGeometry:
         :type   projected:      swiftlet.sph_kernels.ProjectedKernel
         :param  chunk_size:     not used (the grid's deposit needs no chunks), for the same call as HealpixGeometry
         :type   chunk_size:     int
+        :param  totals:         sum of each particle's kernel over all its pixels, negative if not known yet,
+                                and updated in place. Shared between the tiles of a lattice (filled with the same
+                                particles), each sum is found once and only the tile's part of each kernel after
+        :type   totals:         numpy.ndarray
         """
         self.check_fillable()  # check grid is correct size
         frame = np.ascontiguousarray(self.frame(coordinates))
@@ -682,6 +950,7 @@ class BeamGridGeometry:
             float(self.pixel_radius),
             table,
             table_step,
+            totals,
         )
 
 
@@ -703,203 +972,406 @@ def _kernel_at(u, table, table_step):
     return table[i] + (k - i) * (table[i + 1] - table[i])
 
 
-def _deposit_particles(
-    map_values,
-    frame,
-    values,
-    search_radius,
-    angular_hsml,
-    x0,
-    y0,
-    step,
-    single_radius,
-    table,
-    table_step,
-    first,
-    interval,
-):
+def _kernel_sum(
+    map_values, weights, frame_p, hsml_p, max_chord, i0, j0, span, x0, y0, step, table, table_step, col_lo, col_hi,
+    row_lo, row_hi, scale,
+):  # fmt: skip
     """
-    Add every particle to a beam grid map in set intervals.
+    Returns the sum of a particle's kernel at the centres of its pixels in columns col_lo to col_hi - 1 and rows row_lo
+    to row_hi - 1 (on and outside the map), and adds scale times the kernel to those on the map if scale isn't zero.
 
-    :param  map_values:     the map, shape (nx, ny), updated in place
+    :param  map_values: the map, shape (nx, ny), updated in place if scale isn't zero
+    :type   map_values: numpy.ndarray
+    :param  weights:    the kernel at each pixel around the particle's (2 span + 1 square, from column i0 - span and
+                        row j0 - span), set in place at the columns and rows found (zero outside the kernel), or an
+                        empty array to keep only the sum
+    :type   weights:    numpy.ndarray
+    :param  frame_p:    the particle's direction in the beam's frame, a unit vector
+    :type   frame_p:    numpy.ndarray
+    :param  hsml_p:     the particle's angular smoothing length [radian]
+    :type   hsml_p:     float
+    :param  max_chord:  chord of the particle's search radius
+    :type   max_chord:  float
+    :param  i0:         column of the particle's pixel
+    :type   i0:         int
+    :param  j0:         row of the particle's pixel
+    :type   j0:         int
+    :param  span:       number of pixels searched each side of the particle's pixel
+    :type   span:       int
+    :param  x0:         angle x [radian] of the grid's first edge
+    :type   x0:         float
+    :param  y0:         angle y [radian] of the grid's first edge
+    :type   y0:         float
+    :param  step:       width of the pixels [radian]
+    :type   step:       float
+    :param  table:      the projected kernel's table, see _kernel_at
+    :type   table:      numpy.ndarray
+    :param  table_step: the step of the table
+    :type   table_step: float
+    :param  col_lo:     first column
+    :type   col_lo:     int
+    :param  col_hi:     column after the last
+    :type   col_hi:     int
+    :param  row_lo:     first row
+    :type   row_lo:     int
+    :param  row_hi:     row after the last
+    :type   row_hi:     int
+    :param  scale:      factor of the kernel added to the map, or zero to add nothing
+    :type   scale:      float
+    """
+    nx, ny = map_values.shape
+    pu, pv, pb = frame_p[0], frame_p[1], frame_p[2]
+    keep = weights.shape[0] > 0
+
+    # tan of the angles of the rows around the particle
+    width = 2 * span + 1
+    tb = np.zeros(width)
+    b_ok = np.zeros(width, dtype=np.bool_)
+
+    for d in range(width):
+        yc = y0 + (j0 - span + d + 0.5) * step
+        if abs(yc) < 0.5 * np.pi:
+            tb[d] = np.tan(yc)
+            b_ok[d] = True
+
+    total = 0.0
+    d_lo, d_hi = max(0, row_lo - j0 + span), min(width, row_hi - j0 + span)
+    for i in range(col_lo, col_hi):
+        xc = x0 + (i + 0.5) * step
+        x_ok = abs(xc) < 0.5 * np.pi
+        a = np.tan(xc) if x_ok else 0.0
+        on_map = scale != 0.0 and 0 <= i < nx
+
+        for d in range(d_lo, d_hi):
+            # every weight visited is set,
+            # weights are zero outside the kernel so the buffer of weights doesn't need to be cleared
+            w = 0.0
+
+            if x_ok and b_ok[d]:
+                b = tb[d]
+                inv = 1.0 / np.sqrt(1.0 + a * a + b * b)
+                du, dv, db = a * inv - pu, b * inv - pv, inv - pb
+                chord = np.sqrt(du * du + dv * dv + db * db)
+                if chord < max_chord:
+                    w = _kernel_at(2.0 * np.arcsin(0.5 * chord) / hsml_p, table, table_step)
+
+            if w > 0.0:
+                total += w
+                j = j0 - span + d
+                if on_map and 0 <= j < ny:
+                    map_values[i, j] += scale * w
+
+            if keep:
+                weights[i - i0 + span, d] = w
+
+    return total
+
+
+def _add_weights(map_values, weights, scale, i0, j0, span, col_lo, col_hi):
+    """
+    Add scale times a particle's weights to the map, in columns col_lo to col_hi - 1 and on the map only.
+
+    :param  map_values: the map, shape (nx, ny), updated in place
+    :type   map_values: numpy.ndarray
+    :param  weights:    the particle's kernel at its pixels, see _kernel_sum
+    :type   weights:    numpy.ndarray
+    :param  scale:      the particle's value over the sum of its weights
+    :type   scale:      float
+    :param  i0:         column of the particle's pixel
+    :type   i0:         int
+    :param  j0:         row of the particle's pixel
+    :type   j0:         int
+    :param  span:       number of pixels searched each side of the particle's pixel
+    :type   span:       int
+    :param  col_lo:     first column
+    :type   col_lo:     int
+    :param  col_hi:     column after the last
+    :type   col_hi:     int
+    """
+    nx, ny = map_values.shape
+    for i in range(max(col_lo, i0 - span, 0), min(col_hi, i0 + span + 1, nx)):
+        for j in range(max(0, j0 - span), min(ny, j0 + span + 1)):
+            w = weights[i - i0 + span, j - j0 + span]
+            if w > 0.0:
+                map_values[i, j] += scale * w
+
+
+def _add_to_own_pixels(map_values, values, pixel_i, pixel_j, particles):
+    """
+    Add all of the values of particles to their own pixels (those on the map).
+
+    :param  map_values: the map, shape (nx, ny), updated in place
+    :type   map_values: numpy.ndarray
+    :param  values:     value of each particle
+    :type   values:     numpy.ndarray
+    :param  pixel_i:    column of each particle's pixel
+    :type   pixel_i:    numpy.ndarray
+    :param  pixel_j:    row of each particle's pixel
+    :type   pixel_j:    numpy.ndarray
+    :param  particles:  indices of the particles to add
+    :type   particles:  numpy.ndarray
+    """
+    nx, ny = map_values.shape
+    for k in range(len(particles)):
+        p = particles[k]
+        if 0 <= pixel_i[p] < nx and 0 <= pixel_j[p] < ny:
+            map_values[pixel_i[p], pixel_j[p]] += values[p]
+
+
+def _weights_of(buffer, offset, width, keep):
+    """
+    Returns a particle's weights in the batch's buffer, shape (width, width), or an empty array if not kept.
+
+    :param  buffer: the batch's weights, one particle after another
+    :type   buffer: numpy.ndarray
+    :param  offset: start of the particle's weights in buffer
+    :type   offset: int
+    :param  width:  number of pixels of the particle's square, along each side
+    :type   width:  int
+    :param  keep:   whether its weights are kept in buffer
+    :type   keep:   bool
+    """
+    if keep:
+        return buffer[offset : offset + width * width].reshape((width, width))
+    return buffer[0:0].reshape((0, 0))
+
+
+def _batch_weights(
+    map_values, buffer, batch, offsets, keep, partial, frame, search_radius, angular_hsml, pixel_i, pixel_j, spans, x0,
+    y0, step, table, table_step, task_particle, task_lo, task_hi, row_lo, row_hi,
+):  # fmt: skip
+    """
+    Find the kernels of a batch of particles, a task (some columns of one particle) on each thread.
+
+    Each task finds the particle's kernel at the pixels of its columns, keeping them in the particle's part of buffer
+    if kept, and their sum in partial.
+
+    :param  map_values:     the map, not written to (for _kernel_sum's map argument)
     :type   map_values:     numpy.ndarray
-    :param  frame:          directions of the particles in the beam's frame (u, v, b), unit vectors, shape (N, 3)
+    :param  buffer:         the batch's weights, one particle after another (set where they are found)
+    :type   buffer:         numpy.ndarray
+    :param  batch:          the particles of the batch
+    :type   batch:          numpy.ndarray
+    :param  offsets:        start of each of the batch's particles' weights in buffer
+    :type   offsets:        numpy.ndarray
+    :param  keep:           whether each of the batch's particles' weights are kept in buffer
+    :type   keep:           numpy.ndarray
+    :param  partial:        sum of the kernel over each task's pixels, set in place
+    :type   partial:        numpy.ndarray
+    :param  frame:          directions of the particles in the beam's frame, see BeamGridGeometry.frame
     :type   frame:          numpy.ndarray
-    :param  values:         value of each particle, shape (N,)
-    :type   values:         numpy.ndarray
     :param  search_radius:  angular radius [radian] within which each particle updates pixels (gamma times
                             its angular smoothing length)
     :type   search_radius:  numpy.ndarray
     :param  angular_hsml:   angular smoothing length [radian] of each particle
     :type   angular_hsml:   numpy.ndarray
+    :param  pixel_i:        column of each particle's pixel
+    :type   pixel_i:        numpy.ndarray
+    :param  pixel_j:        row of each particle's pixel
+    :type   pixel_j:        numpy.ndarray
+    :param  spans:          number of pixels searched each side of each particle's pixel
+    :type   spans:          numpy.ndarray
     :param  x0:             angle x [radian] of the grid's first edge
     :type   x0:             float
     :param  y0:             angle y [radian] of the grid's first edge
     :type   y0:             float
     :param  step:           width of the pixels [radian]
     :type   step:           float
-    :param  single_radius:  particles with a smaller search radius add all of their value to their own pixel
-    :type   single_radius:  float
     :param  table:          the projected kernel's table, see _kernel_at
     :type   table:          numpy.ndarray
     :param  table_step:     the step of the table
     :type   table_step:     float
-    :param  first:          the first particle
-    :type   first:          int
-    :param  interval:       the interval between the particles added (e.g. the number of threads)
-    :type   interval:       int
+    :param  task_particle:  the particle of each task, an index into batch
+    :type   task_particle:  numpy.ndarray
+    :param  task_lo:        first column of each task, counted from the particle's first column
+    :type   task_lo:        numpy.ndarray
+    :param  task_hi:        column after the last of each task, counted from the particle's first column
+    :type   task_hi:        numpy.ndarray
+    :param  row_lo:         first row of the kernel found, for each of the batch's particles
+    :type   row_lo:         numpy.ndarray
+    :param  row_hi:         row after the last of the kernel found, for each of the batch's particles
+    :type   row_hi:         numpy.ndarray
     """
-    nx, ny = map_values.shape
-    for p in range(first, len(values), interval):
-        pu, pv, pb = frame[p, 0], frame[p, 1], frame[p, 2]
-        if pb <= 0.0:  # behind the observer, off the map
-            continue
-
-        i0 = int(np.floor((np.arctan2(pu, pb) - x0) / step))
-        j0 = int(np.floor((np.arctan2(pv, pb) - y0) / step))
-
-        if search_radius[p] < single_radius:
-            if 0 <= i0 < nx and 0 <= j0 < ny:
-                map_values[i0, j0] += values[p]
-            continue
-        span = int(1.2 * search_radius[p] / step) + 2
-        width = 2 * span + 1
-
-        # tan of the angles of the columns and rows around the particle
-        ta = np.zeros(width)
-        tb = np.zeros(width)
-        a_ok = np.zeros(width, dtype=np.bool_)
-        b_ok = np.zeros(width, dtype=np.bool_)
-
-        for d in range(width):
-            xc = x0 + (i0 - span + d + 0.5) * step
-            yc = y0 + (j0 - span + d + 0.5) * step
-
-            if abs(xc) < 0.5 * np.pi:
-                ta[d] = np.tan(xc)
-                a_ok[d] = True
-
-            if abs(yc) < 0.5 * np.pi:
-                tb[d] = np.tan(yc)
-                b_ok[d] = True
-
-        weights = np.zeros((width, width))
-        total = 0.0
+    for t in prange(len(task_particle)):
+        k = task_particle[t]
+        p = batch[k]
+        span = spans[p]
+        first = pixel_i[p] - span
+        weights = _weights_of(buffer, offsets[k], 2 * span + 1, keep[k])
         max_chord = 2.0 * np.sin(0.5 * min(search_radius[p], np.pi))
 
-        # the kernel at every pixel centre within its search radius, on and beyond the map
-        for di in range(width):
-            if not a_ok[di]:
-                continue
+        partial[t] = _kernel_sum(
+            map_values, weights, frame[p], angular_hsml[p], max_chord, pixel_i[p], pixel_j[p], span, x0, y0, step,
+            table, table_step, first + task_lo[t], first + task_hi[t], row_lo[k], row_hi[k], 0.0,
+        )  # fmt: skip
 
-            a = ta[di]
-            for dj in range(width):
-                if not b_ok[dj]:
+
+def _batch_add(
+    map_values, buffer, batch, offsets, keep, totals, values, frame, search_radius, angular_hsml, pixel_i, pixel_j,
+    spans, x0, y0, step, table, table_step, band_edges, nr_threads,
+):  # fmt: skip
+    """
+    Add a batch of particles to the map.
+
+    Thread t adds to bands t, t + nr_threads, and so on.
+    No two threads write to the same pixels, so the map is not copied. The weights not kept are found again, in each
+    band.
+
+    :param  map_values:     the map, shape (nx, ny), updated in place
+    :type   map_values:     numpy.ndarray
+    :param  buffer:         the batch's weights, see _batch_weights
+    :type   buffer:         numpy.ndarray
+    :param  batch:          the particles of the batch
+    :type   batch:          numpy.ndarray
+    :param  offsets:        start of each of the batch's particles' weights in buffer
+    :type   offsets:        numpy.ndarray
+    :param  keep:           whether each of the batch's particles' weights are kept in buffer
+    :type   keep:           numpy.ndarray
+    :param  totals:         sum of the kernel over all the pixels of each of the batch's particles
+    :type   totals:         numpy.ndarray
+    :param  values:         value of each particle
+    :type   values:         numpy.ndarray
+    :param  frame:          directions of the particles in the beam's frame, see BeamGridGeometry.frame
+    :type   frame:          numpy.ndarray
+    :param  search_radius:  angular radius [radian] within which each particle updates pixels
+    :type   search_radius:  numpy.ndarray
+    :param  angular_hsml:   angular smoothing length [radian] of each particle
+    :type   angular_hsml:   numpy.ndarray
+    :param  pixel_i:        column of each particle's pixel
+    :type   pixel_i:        numpy.ndarray
+    :param  pixel_j:        row of each particle's pixel
+    :type   pixel_j:        numpy.ndarray
+    :param  spans:          number of pixels searched each side of each particle's pixel
+    :type   spans:          numpy.ndarray
+    :param  x0:             angle x [radian] of the grid's first edge
+    :type   x0:             float
+    :param  y0:             angle y [radian] of the grid's first edge
+    :type   y0:             float
+    :param  step:           width of the pixels [radian]
+    :type   step:           float
+    :param  table:          the projected kernel's table, see _kernel_at
+    :type   table:          numpy.ndarray
+    :param  table_step:     the step of the table
+    :type   table_step:     float
+    :param  band_edges:     first column of each band, and the number of columns, shape (nb + 1,)
+    :type   band_edges:     numpy.ndarray
+    :param  nr_threads:     number of threads
+    :type   nr_threads:     int
+    """
+    ny = map_values.shape[1]
+    nr_bands = len(band_edges) - 1
+    for t in prange(nr_threads):
+        for band in range(t, nr_bands, nr_threads):
+            col_lo, col_hi = band_edges[band], band_edges[band + 1]
+            for k in range(len(batch)):
+                p = batch[k]
+                i0, j0, span = pixel_i[p], pixel_j[p], spans[p]
+                if i0 + span < col_lo or i0 - span >= col_hi:
                     continue
 
-                b = tb[dj]
-                inv = 1.0 / np.sqrt(1.0 + a * a + b * b)
-                du, dv, db = a * inv - pu, b * inv - pv, inv - pb
-                chord = np.sqrt(du * du + dv * dv + db * db)
-
-                if chord < max_chord:
-                    w = _kernel_at(2.0 * np.arcsin(0.5 * chord) / angular_hsml[p], table, table_step)
-                    weights[di, dj] = w
-                    total += w
-
-        if total <= 0.0:  # no pixel centre within its search radius
-            if 0 <= i0 < nx and 0 <= j0 < ny:
-                map_values[i0, j0] += values[p]
-            continue
-
-        # the part on the map
-        scale = values[p] / total
-        for di in range(2 * span + 1):
-            i = i0 - span + di
-            if 0 <= i < nx:
-                for dj in range(2 * span + 1):
-                    j = j0 - span + dj
-                    if 0 <= j < ny and weights[di, dj] > 0.0:
-                        map_values[i, j] += scale * weights[di, dj]
+                if totals[k] <= 0.0:  # no pixel centre within its search radius: all in its own pixel
+                    if col_lo <= i0 < col_hi and 0 <= j0 < ny:
+                        map_values[i0, j0] += values[p]
+                    continue
+                scale = values[p] / totals[k]
+                if keep[k]:
+                    weights = _weights_of(buffer, offsets[k], 2 * span + 1, True)
+                    _add_weights(map_values, weights, scale, i0, j0, span, col_lo, col_hi)
+                else:
+                    max_chord = 2.0 * np.sin(0.5 * min(search_radius[p], np.pi))
+                    _kernel_sum(
+                        map_values, buffer[0:0].reshape((0, 0)), frame[p], angular_hsml[p], max_chord, i0, j0, span,
+                        x0, y0, step, table, table_step, max(col_lo, i0 - span), min(col_hi, i0 + span + 1),
+                        max(0, j0 - span), min(ny, j0 + span + 1), scale,
+                    )  # fmt: skip
 
 
 if _HAVE_NUMBA:
     _kernel_at = njit(cache=True, fastmath=True)(_kernel_at)
-    _deposit_particles = njit(cache=True, fastmath=True)(_deposit_particles)
+    _kernel_sum = njit(cache=True, fastmath=True)(_kernel_sum)
+    _add_weights = njit(cache=True, fastmath=True)(_add_weights)
+    _add_to_own_pixels = njit(cache=True)(_add_to_own_pixels)
+    _weights_of = njit(cache=True)(_weights_of)
+    _batch_weights = njit(parallel=True, cache=True, fastmath=True)(_batch_weights)
+    _batch_add = njit(parallel=True, cache=True, fastmath=True)(_batch_add)
 
-    @njit(parallel=True, cache=True, fastmath=True)
-    def _deposit_threads(
-        map_values,
-        frame,
-        values,
-        search_radius,
-        angular_hsml,
-        x0,
-        y0,
-        step,
-        single_radius,
-        table,
-        table_step,
-        nr_threads,
-    ):
-        """
-        Add the particles to a beam grid map on nr_threads, each with its own copy of the map.
 
-        :param  map_values:     the map, shape (nx, ny), updated in place
-        :type   map_values:     numpy.ndarray
-        :param  frame:          directions of the particles in the beam's frame, see _deposit_particles
-        :type   frame:          numpy.ndarray
-        :param  values:         value of each particle
-        :type   values:         numpy.ndarray
-        :param  search_radius:  angular radius [radian] within which each particle updates pixels
-        :type   search_radius:  numpy.ndarray
-        :param  angular_hsml:   angular smoothing length [radian] of each particle
-        :type   angular_hsml:   numpy.ndarray
-        :param  x0:             angle x [radian] of the grid's first edge
-        :type   x0:             float
-        :param  y0:             angle y [radian] of the grid's first edge
-        :type   y0:             float
-        :param  step:           width of the pixels [radian]
-        :type   step:           float
-        :param  single_radius:  particles with a smaller search radius add all of their value to their own pixel
-        :type   single_radius:  float
-        :param  table:          the projected kernel's table, see _kernel_at
-        :type   table:          numpy.ndarray
-        :param  table_step:     the step of the table
-        :type   table_step:     float
-        :param  nr_threads:     number of threads
-        :type   nr_threads:     int
-        """
-        local = np.zeros((nr_threads,) + map_values.shape)
-        for t in prange(nr_threads):
-            _deposit_particles(
-                local[t],
-                frame,
-                values,
-                search_radius,
-                angular_hsml,
-                x0,
-                y0,
-                step,
-                single_radius,
-                table,
-                table_step,
-                t,
-                nr_threads,
-            )
-        for t in range(nr_threads):
-            map_values += local[t]
+def _batch_starts(sizes, capacity):
+    """
+    Returns the first particle of each batch of consecutive particles whose sizes sum to at most capacity (the
+    sizes are at most capacity).
+
+    :param  sizes:      size of each particle's kernel in the buffer
+    :type   sizes:      numpy.ndarray
+    :param  capacity:   size of the buffer
+    :type   capacity:   int
+    """
+    starts = np.zeros(len(sizes), dtype=np.int64)
+    nr_batches, used = 1, 0
+    for k in range(1, len(sizes)):
+        used += sizes[k - 1]
+        if used + sizes[k] > capacity:
+            starts[nr_batches] = k
+            nr_batches += 1
+            used = 0
+    return starts[:nr_batches]
+
+
+if _HAVE_NUMBA:
+    _batch_starts = njit(cache=True)(_batch_starts)
+
+
+def _band_edges(nx, pixel_i, spans, particles, nr_bands):
+    """
+    Returns the edges of up to nr_bands bands of columns with about the same work each, shape (nb + 1,): the work in a
+    column is the number of pixels of the particles reaching it in that column (2 span + 1 for each).
+
+    :param  nx:         number of columns of the map
+    :type   nx:         int
+    :param  pixel_i:    column of each particle's pixel
+    :type   pixel_i:    numpy.ndarray
+    :param  spans:      number of pixels searched each side of each particle's pixel
+    :type   spans:      numpy.ndarray
+    :param  particles:  the particles added
+    :type   particles:  numpy.ndarray
+    :param  nr_bands:   the number of bands wanted
+    :type   nr_bands:   int
+    """
+    nr_bands = min(nr_bands, nx)
+    if nr_bands <= 1:
+        return np.array([0, nx], dtype=np.int64)
+    first_column = np.clip(pixel_i - spans, 0, nx - 1)[particles]
+    last_column = np.clip(pixel_i + spans, 0, nx - 1)[particles]
+    rows = 2.0 * spans[particles] + 1.0
+    starting = np.bincount(first_column, weights=rows, minlength=nx + 1)
+    work = np.cumsum(starting - np.bincount(last_column + 1, weights=rows, minlength=nx + 1))[:nx]
+    cumulative = np.cumsum(work)
+    shares = np.arange(1, nr_bands) * (cumulative[-1] / nr_bands)
+    edges = np.unique(np.concatenate([[0], np.searchsorted(cumulative, shares, side="right") + 1, [nx]]))
+    return edges[edges <= nx].astype(np.int64)
 
 
 def _deposit_grid(
-    map_values, frame, values, search_radius, angular_hsml, x0, y0, step, single_radius, table, table_step
+    map_values, frame, values, search_radius, angular_hsml, x0, y0, step, single_radius, table, table_step, totals=None
 ):
     """
-    Add particles to a beam grid map: with numba on the threads SWIFTLET may use, otherwise in Python (slowly).
+    Add particles to a beam grid map with numba on the threads SWIFTLET may use, otherwise in Python (slowly).
+
+    The smoothed particles are added in batches of those whose kernels fit in TILES_SPLIT_GLOBALS[2] values: the kernels
+    are found on all the threads, a few columns of a particle on each (_batch_weights), then added to the map, each
+    thread to its own bands of columns (_batch_add, up to TILES_SPLIT_GLOBALS[0] bands for each thread, with about the
+    same work
+    each). No thread copies the map: the memory needed is that of the map, of the batch's kernels and of a few values
+    per particle. A particle whose kernel alone has more than TILES_SPLIT_GLOBALS[2] pixels has it found twice instead
+    of kept.
+
+    Each particle's weights are normalised by the sum of its kernel over all its pixels, on and beyond the map. Given
+    totals, the sums already known (from another tile of the same lattice) are used, and the kernel is found only at
+    the map's pixels; the others are found and set in totals, for the next tiles.
 
     :param  map_values:     the map, shape (nx, ny), updated in place
     :type   map_values:     numpy.ndarray
-    :param  frame:          directions of the particles in the beam's frame, see _deposit_particles
+    :param  frame:          directions of the particles in the beam's frame (u, v, b), unit vectors
     :type   frame:          numpy.ndarray
     :param  values:         value of each particle
     :type   values:         numpy.ndarray
@@ -919,36 +1391,87 @@ def _deposit_grid(
     :type   table:          numpy.ndarray
     :param  table_step:     the step of the table
     :type   table_step:     float
+    :param  totals:         sum of each particle's kernel over all its pixels, negative if not known yet.
+                            The totals are shared between the tiles of a lattice, so each sum is found once
+    :type   totals:         numpy.ndarray
     """
-    if len(values) == 0:
-        return
-    if not _HAVE_NUMBA:
-        _deposit_particles(
-            map_values, frame, values, search_radius, angular_hsml, x0, y0, step, single_radius, table, table_step, 0, 1
-        )
-        return
-    from .threads import limit_numba_threads
+    nx, ny = map_values.shape
 
-    nr_threads = max(1, min(limit_numba_threads(), len(values)))
-    if nr_threads == 1:
-        _deposit_particles(
-            map_values, frame, values, search_radius, angular_hsml, x0, y0, step, single_radius, table, table_step, 0, 1
+    # each particle's pixel, and the pixels it searches each side of it (none if it is added all to its own pixel)
+    in_front = frame[:, 2] > 0.0  # those behind the observer are off the map
+    pixel_i = np.floor((np.arctan2(frame[:, 0], frame[:, 2]) - x0) / step)
+    pixel_j = np.floor((np.arctan2(frame[:, 1], frame[:, 2]) - y0) / step)
+
+    spans = np.where(search_radius < single_radius, 0.0, np.floor(1.2 * search_radius / step) + 2.0)
+
+    # the particles reaching the map with the pixels of the others set to 0 to keep the integers small
+    reach = in_front & (pixel_i + spans >= 0) & (pixel_i - spans < nx) & (pixel_j + spans >= 0) & (pixel_j - spans < ny)
+    pixel_i = np.where(reach, pixel_i, 0).astype(np.int64)
+    pixel_j = np.where(reach, pixel_j, 0).astype(np.int64)
+    spans = np.where(reach, spans, 0).astype(np.int64)
+
+    # deposit particles that only update a single pixel into the map.
+    _add_to_own_pixels(map_values, values, pixel_i, pixel_j, np.flatnonzero(reach & (spans == 0)))
+    smoothed = np.flatnonzero(reach & (spans > 0))
+    if len(smoothed) == 0:
+        return
+
+    nr_threads = 1
+    if _HAVE_NUMBA:
+        from .threads import limit_numba_threads
+
+        nr_threads = max(1, limit_numba_threads())
+    band_edges = _band_edges(nx, pixel_i, spans, smoothed, TILES_SPLIT_GLOBALS[0] * nr_threads if nr_threads > 1 else 1)
+
+    # batches of particles whose kernels fit in the buffer (a larger kernel is not kept, and alone in its batch)
+    widths = 2 * spans[smoothed] + 1
+    sizes = widths.astype(np.float64) ** 2
+    keep_all = sizes <= TILES_SPLIT_GLOBALS[2]
+    kept_sizes = np.where(keep_all, sizes, 0.0).astype(np.int64)
+    batch_starts = np.append(_batch_starts(kept_sizes, TILES_SPLIT_GLOBALS[2]), len(smoothed))
+    buffer = np.zeros(min(int(np.sum(kept_sizes)), TILES_SPLIT_GLOBALS[2]))
+
+    # start iterating through batches
+    for start, end in zip(batch_starts[:-1], batch_starts[1:]):
+        batch = smoothed[start:end]
+        keep = keep_all[start:end]
+        offsets = np.cumsum(kept_sizes[start:end]) - kept_sizes[start:end]
+
+        # the kernel is found at all of a particle's pixels if its sum isn't known, otherwise at those on the map only
+        width = widths[start:end]
+        known = np.zeros(len(batch), dtype=bool) if totals is None else totals[batch] >= 0.0
+        first_column = pixel_i[batch] - spans[batch]
+
+        col_lo = np.where(known, np.clip(-first_column, 0, width), 0)
+        col_hi = np.where(known, np.clip(nx - first_column, 0, width), width)
+        row_lo = np.where(known, 0, pixel_j[batch] - spans[batch])
+        row_hi = np.where(known, ny, pixel_j[batch] + spans[batch] + 1)
+
+        # tasks: TILES_SPLIT_GLOBALS[1] columns of a particle each
+        nr_tasks = -(-(col_hi - col_lo) // TILES_SPLIT_GLOBALS[1])
+        task_particle = np.repeat(np.arange(len(batch)), nr_tasks)
+        first_task = np.cumsum(nr_tasks) - nr_tasks
+
+        task_lo = (
+            col_lo[task_particle] + (np.arange(task_particle.size) - first_task[task_particle]) * TILES_SPLIT_GLOBALS[1]
         )
-    else:
-        _deposit_threads(
-            map_values,
-            frame,
-            values,
-            search_radius,
-            angular_hsml,
-            x0,
-            y0,
-            step,
-            single_radius,
-            table,
-            table_step,
-            nr_threads,
-        )
+
+        task_hi = np.minimum(task_lo + TILES_SPLIT_GLOBALS[1], col_hi[task_particle])
+        partial = np.zeros(task_particle.size)
+        _batch_weights(
+            map_values, buffer, batch, offsets, keep, partial, frame, search_radius, angular_hsml, pixel_i, pixel_j,
+            spans, x0, y0, step, table, table_step, task_particle, task_lo, task_hi, row_lo, row_hi,
+        )  # fmt: skip
+
+        sums = np.bincount(task_particle, weights=partial, minlength=len(batch))
+        if totals is not None:
+            sums = np.where(known, totals[batch], sums)
+            totals[batch] = sums
+
+        _batch_add(
+            map_values, buffer, batch, offsets, keep, sums, values, frame, search_radius, angular_hsml, pixel_i,
+            pixel_j, spans, x0, y0, step, table, table_step, band_edges, nr_threads,
+        )  # fmt: skip
 
 
 def geometry_from_attributes(attrs):
@@ -963,26 +1486,37 @@ def geometry_from_attributes(attrs):
         return value.decode() if isinstance(value, bytes) else str(value)
 
     kind = text(attrs.get("geometry", "HEALPix"))
+
     if kind == "HEALPix":
-        return HealpixGeometry(int(attrs["nside"]), nest=text(attrs["ordering"]) == "NEST")
+        pixel_range = attrs.get("pixel_range")
+        return HealpixGeometry(
+            int(attrs["nside"]),
+            nest=text(attrs["ordering"]) == "NEST",
+            pixel_range=None if pixel_range is None else tuple(int(p) for p in pixel_range),
+        )
+
     if kind == "beam grid":
 
         def number_or_none(name):
             value = attrs.get(name, "none")
             return None if text(value) == "none" else float(value)
 
-        return BeamGridGeometry(
+        pixel_size_deg = float(attrs["pixel_size_deg"])
+        grid = BeamGridGeometry(
             attrs["beam_vector"],
-            tuple(attrs["half_width_deg"]),
-            float(attrs["pixel_size_deg"]),
+            pixel_size_deg,  # one pixel each side, replaced by the window written
+            pixel_size_deg,
             side_axes=tuple(attrs["side_axes"]),
             beam_radius_deg=number_or_none("beam_radius_deg"),
             beam_side_deg=number_or_none("beam_side_deg"),
         )
+        grid._set_window(tuple(attrs["first_pixel"]), tuple(attrs["shape"]))
+        return grid
+
     raise ValueError(f"unknown map geometry {kind!r}")
 
 
-def _deposit_smoothed(map_values, geometry, vectors, values, angular_hsml, projected, particles):
+def _deposit_smoothed(map_values, geometry, vectors, values, angular_hsml, projected, particles, totals=None):
     """
     Spread particles over the pixels within their search radius.
 
@@ -1003,10 +1537,17 @@ def _deposit_smoothed(map_values, geometry, vectors, values, angular_hsml, proje
     :type   projected:      swiftlet.sph_kernels.ProjectedKernel
     :param  particles:      indices of the particles to spread
     :type   particles:      numpy.ndarray
+    :param  totals:         sum of each particle's kernel over all its pixels, see deposit_healpix
+    :type   totals:         numpy.ndarray
     """
+    first, end = geometry.pixel_range
+    known = np.zeros(len(particles), dtype=bool) if totals is None else totals[particles] >= 0.0
     pixel_parts, angle_parts, owner_parts = [], [], []
     for i, particle in enumerate(particles):
         pixels, angles = geometry.pixels_within(vectors[particle], projected.gamma * angular_hsml[particle])
+        if known[i]:  # its sum is known: the kernel is needed in the tile only
+            inside = (pixels >= first) & (pixels < end)
+            pixels, angles = pixels[inside], angles[inside]
         pixel_parts.append(pixels)
         angle_parts.append(angles)
         owner_parts.append(np.full(len(pixels), i))
@@ -1018,17 +1559,32 @@ def _deposit_smoothed(map_values, geometry, vectors, values, angular_hsml, proje
     # particles with no weight (no pixel centre inside its search radius, or all at its very edge) adds its value to
     # only 1 pixel
     total = np.bincount(owner, weights=weights, minlength=len(particles))
-
+    if totals is not None:
+        total = np.where(known, totals[particles], total)
+        totals[particles] = total
     empty = total <= 0.0
+
     with np.errstate(invalid="ignore", divide="ignore"):
         added = values[particles][owner] * weights / total[owner]
-    _add_to_map(map_values, pixels[~empty[owner]], added[~empty[owner]])
+    keep = ~empty[owner] & (pixels >= first) & (pixels < end)
+    _add_to_map(map_values, pixels[keep] - first, added[keep])
+
     if np.any(empty):
-        _add_to_map(map_values, geometry.pixel_of(vectors[particles[empty]]), values[particles[empty]])
+        own = geometry.pixel_of(vectors[particles[empty]])
+        inside = (own >= first) & (own < end)
+        _add_to_map(map_values, own[inside] - first, values[particles[empty]][inside])
 
 
 def deposit_healpix(
-    map_values, geometry, vectors, values, angular_hsml=None, projected=None, chunk_size=None, progress=False
+    map_values,
+    geometry,
+    vectors,
+    values,
+    angular_hsml=None,
+    projected=None,
+    chunk_size=None,
+    progress=False,
+    totals=None,
 ):
     """
     Add the values of particles to a HEALPix map, in place, smoothed by a projected SPH kernel.
@@ -1055,6 +1611,9 @@ def deposit_healpix(
     :type   chunk_size:         int
     :param  progress:           if true show a tqdm progress bar for adding pixels to map
     :type   progress:           bool
+    :param  totals:         sum of each particle's kernel over all its pixels, negative if not known yet, shape (N,),
+                            updated in place: shared between the tiles of a map, so each sum is found once
+    :type   totals:         numpy.ndarray
     """
     if progress:
         from tqdm import tqdm
@@ -1063,6 +1622,8 @@ def deposit_healpix(
     else:
         progress_bar = lambda x: x
     values = np.asarray(values, dtype=float)
+
+    first, end = geometry.pixel_range  # pix range
 
     if angular_hsml is None:
         single = np.ones(len(values), dtype=bool)
@@ -1074,14 +1635,29 @@ def deposit_healpix(
 
     # particles smaller than a pixel add all of their value to a single own pixel
     if np.any(single):
-        _add_to_map(map_values, geometry.pixel_of(vectors[single]), values[single])
+        pixels = geometry.pixel_of(vectors[single])
+        inside = (pixels >= first) & (pixels < end)
+        _add_to_map(map_values, pixels[inside] - first, values[single][inside])
 
     # spread pareticle values over pixels within the search radius, a chunk of particles at a time
     smoothed = np.flatnonzero(~single)
+    if len(smoothed) and geometry.pixel_range != (0, geometry.npix) and not geometry.nest:
+        low, high = geometry.colatitude_range()
+        theta = np.arccos(np.clip(vectors[smoothed, 2], -1.0, 1.0))
+        reach = projected.gamma * angular_hsml[smoothed] + geometry.pixel_radius
+        smoothed = smoothed[(theta + reach >= low) & (theta - reach <= high)]
+
     chunk_size = DEPOSIT_CHUNK_SIZE if chunk_size is None else int(chunk_size)
     for start in progress_bar(range(0, len(smoothed), chunk_size)):
         _deposit_smoothed(
-            map_values, geometry, vectors, values, angular_hsml, projected, smoothed[start : start + chunk_size]
+            map_values,
+            geometry,
+            vectors,
+            values,
+            angular_hsml,
+            projected,
+            smoothed[start : start + chunk_size],
+            totals=totals,
         )
 
 
@@ -1291,9 +1867,136 @@ def make_beam_map(
     return lightcone_map.add(particles, ptype, value_function, smooth=smooth)
 
 
+def _tile_slices(geometry, offset):
+    """
+    Returns the index of a tile's pixels in a map containing it, given the tile's offset there (see offset_in).
+
+    :param  geometry:   the tile's pixels
+    :type   geometry:   HealpixGeometry or BeamGridGeometry
+    :param  offset:     the tile's offset in the map
+    :type   offset:     int or tuple of two ints
+    """
+    if isinstance(geometry, HealpixGeometry):
+        return slice(offset, offset + geometry.nr_pixels)
+    return tuple(slice(o, o + n) for o, n in zip(offset, geometry.shape))
+
+
+def _bounding_geometry(geometries):
+    """
+    Returns the smallest grid (or range of HEALPix pixels) of the same lattice holding all the tiles given.
+
+    :param  geometries: the tiles' pixels, of one lattice
+    :type   geometries: list of HealpixGeometry or BeamGridGeometry
+    """
+    first = geometries[0]
+    if not all(first.same_lattice(g) for g in geometries[1:]):
+        raise ValueError("the tiles must be of one map's pixels (the same lattice)")
+    if isinstance(first, HealpixGeometry):
+        start = min(g.pixel_range[0] for g in geometries)
+        end = max(g.pixel_range[1] for g in geometries)
+        return HealpixGeometry(first.nside, first.nest, (start, end))
+    low = [min(g.first_pixel[k] for g in geometries) for k in (0, 1)]
+    high = [max(g.first_pixel[k] + g.shape[k] for g in geometries) for k in (0, 1)]
+    grid = copy.copy(first)
+    grid._set_window(tuple(low), tuple(int(h - lo) for h, lo in zip(high, low)))
+    return grid
+
+
+def new_kernel_sums(particles, ptype):
+    """
+    Returns an array for the sums of the particles' kernels, none known yet: to share between the tiles of one map
+    filled with these particles (see SnapshotLightconeMap.add).
+
+    :param  particles:  particles of the lightcone, as for SnapshotLightconeMap.add
+    :type   particles:  swiftlet.snapshot_lightcone.LightconeOutput
+    :param  ptype:      the particle type
+    :type   ptype:      str
+    """
+    data = particles[ptype] if ptype in particles else particles
+    return np.full(len(data["Coordinates"]), -1.0)
+
+
+def make_tile_maps(geometry, max_npix=None, nr_tiles=None, kernel=None, simulation=None, units=None):
+    """
+    Returns empty maps of the tiles of a map's pixels, each its own part of the map: to fill one at a time (e.g. a beam
+    grid too large to fill whole, see MAX_GRID_NPIX), or on separate threads, ranks or files.
+
+    Fill them with add_to_tiles (or SnapshotLightconeMap.add with shared kernel_sums), and put them together with
+    SnapshotLightconeMap.from_tiles.
+
+    :param  geometry:   the map's pixels: a beam grid (any size) or HEALPix map
+    :type   geometry:   BeamGridGeometry or HealpixGeometry
+    :param  max_npix:   the most pixels along each side of a beam grid's tile. If None and nr_tiles is None,
+                        MAX_GRID_NPIX
+    :type   max_npix:   int
+    :param  nr_tiles:   number of tiles: along x and y for a beam grid, in place of max_npix; of a HEALPix map (bands of
+                        rings), needed
+    :type   nr_tiles:   int or tuple of two ints
+    :param  kernel:     the SPH kernel, see SnapshotLightconeMap
+    :type   kernel:     str or SPHKernel or swiftlet.sph_kernels.ProjectedKernel
+    :param  simulation: the simulation, see SnapshotLightconeMap
+    :type   simulation: swiftlet.Simulation
+    :param  units:      units of the maps, see SnapshotLightconeMap
+    :type   units:      str or unyt.Unit
+    """
+    if isinstance(geometry, HealpixGeometry):
+        if nr_tiles is None or max_npix is not None:
+            raise TypeError("the tiles of a HEALPix map are given by nr_tiles (bands of rings)")
+        tiles = geometry.tiles(int(nr_tiles))
+    else:
+        tiles = geometry.tiles(max_npix=max_npix, nr_tiles=nr_tiles)
+    if isinstance(kernel, (str, SPHKernel)):
+        kernel = ProjectedKernel(get_kernel(kernel))  # tabulated once, shared by the tiles
+    return [SnapshotLightconeMap(geometry=tile, kernel=kernel, simulation=simulation, units=units) for tile in tiles]
+
+
+def add_to_tiles(tile_maps, particles, ptype, value_function, smooth=True, allow_overlap=False, chunk_size=None):
+    """
+    Add the same particles to the tiles of one map (see make_tile_maps), each its part of them, summing each
+    particle's kernel once: the first tile it reaches finds it over all its pixels, the next ones only at their own.
+
+    Returns the tiles' maps.
+
+    :param  tile_maps:      the tiles' maps, of one map's pixels
+    :type   tile_maps:      list of SnapshotLightconeMap
+    :param  particles:      particles of the lightcone, as for SnapshotLightconeMap.add
+    :type   particles:      swiftlet.snapshot_lightcone.LightconeOutput
+    :param  ptype:          the particle type
+    :type   ptype:          str
+    :param  value_function: function returning the value each particle adds, see SnapshotLightconeMap.add
+    :type   value_function: callable
+    :param  smooth:         If True, smooth the particles with the SPH kernel
+    :type   smooth:         bool
+    :param  allow_overlap:  see SnapshotLightconeMap.add
+    :type   allow_overlap:  bool
+    :param  chunk_size:     see SnapshotLightconeMap.add
+    :type   chunk_size:     int
+    """
+    tile_maps = list(tile_maps)
+    if not all(tile_maps[0].geometry.same_lattice(tile.geometry) for tile in tile_maps[1:]):
+        raise ValueError("the tiles must be of one map's pixels (the same lattice)")
+
+    sums = new_kernel_sums(particles, ptype) if smooth else None
+    projected = None
+
+    for tile in tile_maps:
+        if smooth and projected is not None:
+            if tile.kernel is not None and tile.kernel is not projected.kernel:
+                raise ValueError("the tiles must be smoothed with the same kernel to share kernel sums")
+            tile.kernel, tile._projected = projected.kernel, projected
+        tile.add(particles, ptype, value_function, smooth, allow_overlap, chunk_size, kernel_sums=sums)
+        projected = tile._projected
+
+    return tile_maps
+
+
 # the lightcone settings that must match for particles to come from the same lightcone
 SAME_LIGHTCONE_NAMES = (
     "lightcone_type",
+    "beam_vector",
+    "ang_radius_deg",
+    "ang_side_length_deg",
+    "square_rotation_deg",
     "boxsize_resolution",
     "simulation_name",
     "simulation_suite_name",
@@ -1416,8 +2119,13 @@ class SnapshotLightconeMap:
         if not metadata:
             return
 
+        # the map's pixels fit these particles' lightcone (e.g. a beam grid, a beam along its axis), every time
+        self.geometry.check_lightcone(metadata)
+
         if self.metadata is None:
-            self.geometry.check_lightcone(metadata)
+            # warn once, when the map gets its lightcone, not for every shell added
+            if hasattr(self.geometry, "warn_coverage"):
+                self.geometry.warn_coverage(metadata)
             self.metadata = {k: v for k, v in metadata.items() if k not in ("redshift_range", "version")}
             return
 
@@ -1465,7 +2173,15 @@ class SnapshotLightconeMap:
         return self._projected
 
     def add(
-        self, particles, ptype, value_function, smooth=True, allow_overlap=False, chunk_size=None, show_progress=False
+        self,
+        particles,
+        ptype,
+        value_function,
+        smooth=True,
+        allow_overlap=False,
+        chunk_size=None,
+        kernel_sums=None,
+        show_progress=False,
     ):
         """
         Add the particles of one particle type of the lightcone to the map.
@@ -1488,6 +2204,10 @@ class SnapshotLightconeMap:
         :type   allow_overlap:  bool
         :param  chunk_size:     number of smoothed particles weighted at once. If None, DEPOSIT_CHUNK_SIZE
         :type   chunk_size:     int
+        :param  kernel_sums:    sum of each particle's kernel over all its pixels, negative if not known yet, one per
+                                particle, updated in place (see new_kernel_sums). Only for the tiles of one map, with
+                                the same particles, kernel and smoothing
+        :type   kernel_sums:    numpy.ndarray
         :param  show_progress:  if True show a progress bar for particles added to the map.
         :type   show_progress:  bool
         """
@@ -1524,7 +2244,11 @@ class SnapshotLightconeMap:
         if smooth:
             projected = self._projected_kernel(metadata)
             angular_hsml = get_angular_hsml(data["Coordinates"], data["SmoothingLengths"])
-            self.geometry.deposit(self.values, data["Coordinates"], values, angular_hsml, projected, chunk_size)
+            if kernel_sums is not None and np.shape(kernel_sums) != values.shape:
+                raise ValueError(f"kernel_sums has shape {np.shape(kernel_sums)}, not one per particle {values.shape}")
+            self.geometry.deposit(
+                self.values, data["Coordinates"], values, angular_hsml, projected, chunk_size, totals=kernel_sums
+            )
         else:
             self.geometry.deposit(self.values, data["Coordinates"], values)
 
@@ -1574,6 +2298,54 @@ class SnapshotLightconeMap:
         if self.kernel is None:
             self.kernel, self._projected = other.kernel, other._projected
         return self
+
+    @classmethod
+    def from_tiles(cls, tile_maps, geometry=None):
+        """
+        Returns one map of tiles filled with the same particles (see make_tile_maps and add_to_tiles).
+
+        :param  tile_maps:  the tiles' maps, covering the map once
+        :type   tile_maps:  list of SnapshotLightconeMap
+        :param  geometry:   the map's pixels. If None, the smallest grid (or range of HEALPix pixels) holding the tiles
+        :type   geometry:   HealpixGeometry or BeamGridGeometry
+        """
+        tile_maps = list(tile_maps)
+        if not tile_maps:
+            raise ValueError("no tiles")
+        first = tile_maps[0]
+        if geometry is None:
+            geometry = _bounding_geometry([tile.geometry for tile in tile_maps])
+        for tile in tile_maps[1:]:
+            if tile.added != first.added or tile.kernel is not first.kernel:
+                raise ValueError(
+                    "the tiles of a map must be filled with the same particles and kernel: these differ in what was "
+                    f"added ({tile.added} and {first.added}) or kernel"
+                )
+            tile_settings = {k: _comparable(v) for k, v in (tile.metadata or {}).items()}
+            if tile_settings != {k: _comparable(v) for k, v in (first.metadata or {}).items()}:
+                raise ValueError("the tiles of a map must be of the same lightcone")
+        lightcone_map = cls.__new__(cls)
+        lightcone_map._check_size = False  # a map made of tiles may be larger than one filled with particles
+        lightcone_map.__init__(geometry=geometry, kernel=first._projected or first.kernel, simulation=first.simulation)
+        del lightcone_map._check_size
+        covered = np.zeros(geometry.shape, dtype=np.int8)
+        for tile in tile_maps:
+            offset = tile.geometry.offset_in(geometry)
+            where = _tile_slices(tile.geometry, offset)
+            values = tile.values if tile.units is None else unyt.unyt_array(tile.values, tile.units)
+            if first.units is not None:
+                values = values.to_value(first.units)
+            lightcone_map.values[where] = values
+            covered[where] += 1
+        if not np.all(covered == 1):
+            raise ValueError(
+                f"the tiles must cover the map's {geometry.nr_pixels} pixels once: {np.sum(covered == 0)} not covered, "
+                f"{np.sum(covered > 1)} covered more than once"
+            )
+        lightcone_map.units = first.units
+        lightcone_map.metadata = None if first.metadata is None else dict(first.metadata)
+        lightcone_map.added = [dict(entry) for entry in first.added]
+        return lightcone_map
 
     def write(self, filename, name, overwrite=False, compression="gzip"):
         """
