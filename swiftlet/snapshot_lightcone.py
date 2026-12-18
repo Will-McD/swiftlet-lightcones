@@ -1431,6 +1431,11 @@ class SnapshotLightcone:
         time. This method is serial only, to place the files on several MPI ranks, share them between the ranks (e.g.
         by FilePlan.nr_placed)
 
+        IMPORTANT: the redshift range of the lightcone filled by snapshots listed in use_snapshot is determined by the
+        spacing between the listed snapshot and its neighbours in the output list. Meaning each listed snapshot only
+        fills its own native redshift range in the lightcone and doesn't extend to fill the space for missing or skipped
+        snapshots.
+
         Returns a tuple (number of files found, a list FilePlan entries).
 
         :param  particle_type:              particle type to gather, e.g. "PartType1"
@@ -1463,6 +1468,11 @@ class SnapshotLightcone:
 
         With comm, whole files are passed out to the MPI ranks so each has about the same number of particles to place
         (FilePlan.nr_placed), and each rank returns the particles it placed.
+
+        IMPORTANT: the redshift range of the lightcone filled by snapshots listed in use_snapshot is determined by the
+        spacing between the listed snapshot and its neighbours in the output list. Meaning each listed snapshot only
+        fills its own native redshift range in the lightcone and doesn't extend to fill the space for missing or skipped
+        snapshots.
 
         Returns a :class:`LightconeOutput` ``{particle type: particle data}``, with the lightcone's metadata.
         ``Coordinates``, ``ParticleIDs``, ``ExpansionFactors`` and ``SnapshotNumber`` are always in the particle data
@@ -1791,6 +1801,11 @@ class SnapshotLightcone:
         -   ``Lightcone/SnapshotNumber``: the snapshot the halo came from.
         -   ``InputHalos/HaloCatalogueIndex``: the halo's index in that snapshot's SOAP catalogue, as written in it.
         -   ``InputHalos/SOAPIndex``: the row of the halo in that snapshot's SOAP catalogue.
+
+        IMPORTANT: the redshift range of the lightcone filled by snapshots listed in use_snapshot is determined by the
+        spacing between the listed snapshot and its neighbours in the output list. Meaning each listed snapshot only
+        fills its own native redshift range in the lightcone and doesn't extend to fill the space for missing or skipped
+        snapshots.
 
         Returns a :class:`LightconeOutput` of these properties, one row per halo placed.
 
@@ -3002,7 +3017,9 @@ class SnapshotLightcone:
         :type   particle_type:  str
         :param  shell_z:        minimum and maximum redshift of the shell [z_min, z_max]
         :type   shell_z:        sequence of two floats
-        :param  use_snapshots:  snapshot numbers to use instead of the ones auto-selected from shell_z
+        :param  use_snapshots:  snapshot numbers to use instead of the ones auto-selected from shell_z. The redshift
+                                range of covered by each snapshot is computed from difference in redshift of all
+                                snapshots given in the output list
         :type   use_snapshots:  list or numpy.ndarray
         :param  comm:           MPI communicator: the cell metadata is read on rank 0 and given to every rank. If None,
                                 read where it is needed

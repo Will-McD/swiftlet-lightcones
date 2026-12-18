@@ -221,6 +221,10 @@ the maximum redshift of a lightcone for these simulations. For a maximum snapsho
 :envvar:`SWIFTLET_MAX_SNAPSHOT_SPACING` is increased to :math:`\Delta z =0.25` then the lightcones can be extended out
 to :math:`z=5.0` and :math:`10`, respectively.
 
+When gathering the files to then populate a lightcone, if the snapshots to use are specified with ``use_snapshots`` the
+redshift range covered by the listed snapshots will not adapt to fill in gaps due to skipped or missing snapshots
+(and snipshots, see :ref:`snipshots`). Instead each of the specified snapshots only populates the lightcone for its
+native redshift range computed from the halfway point to neighbouring snapshots in the output list.
 
 .. _snipshots:
 
