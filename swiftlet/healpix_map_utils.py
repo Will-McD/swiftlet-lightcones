@@ -6,6 +6,7 @@ import sys
 import numpy as np
 import healpy as hp
 import h5py
+import json
 import time
 import unyt
 import lightcone_io.healpix_maps as hm
@@ -36,6 +37,31 @@ def get_related_ipix(ipix, nside, levels, ordering="ring"):
     """
     # Ensure array
     ipix = np.atleast_1d(ipix)
+
+    def _check_nside(nside, levels):
+        """Check if the related map's nside is to low or to high."""
+        nside_new = nside * (2**levels)
+        return 16 > nside_new, 16384 < nside_new
+
+    # check if related maps nside is not too large or too small before computing anything else.
+    too_low, too_high = _check_nside(nside, levels)
+    bad_nside_level_str = (
+        "cannot {direction} an nside {nside} map with level {level}. The map you are requesting has {cause}, use a "
+        "{resolution} value for levels"
+    )
+
+    if (levels > 0) and too_high:
+        directions = ("increase", "nside > 16384", "lower")
+        error_msg = bad_nside_level_str.format(
+            direction=directions[0], nside=int(nside), level=int(levels), cause=directions[1], resolution=directions[2]
+        )
+        raise ValueError(error_msg)
+    if (levels < 0) and too_low:
+        directions = ("decrease", "nside < 16", "lower")
+        error_msg = bad_nside_level_str.format(
+            direction=directions[0], nside=int(nside), level=int(levels), cause=directions[1], resolution=directions[2]
+        )
+        raise ValueError(error_msg)
 
     # Check ordering
     if ordering not in ("ring", "nested"):
@@ -655,7 +681,7 @@ def _files_of_map(
     name,
     infiles,
     skip_missing_file,
-    vary_per_file_attr_names=("Started", "NumberOfParticles", "zmax", "zmin", "EmptySelection"),
+    vary_per_file_attr_names=("Started", "NumberOfParticles", "zmax", "zmin", "EmptySelection", "added"),
 ):
     """
     Returns the input files to sum a map over, as a list of (file number, filename).
@@ -799,6 +825,15 @@ def sum_maps(
                 output_dataset = out.create_dataset(name, shape=template.shape, dtype=template.dtype, **kwargs)
                 for key, value in template.attrs.items():
                     output_dataset.attrs[key] = value
+
+            # include the swiftlet map's record of the particles added
+            if "added" in output_dataset.attrs:
+                added = []
+                for _, filename in files:
+                    with h5py.File(filename, "r") as infile:
+                        value = infile[name].attrs["added"]
+                        added.extend(json.loads(value.decode() if isinstance(value, bytes) else str(value)))
+                output_dataset.attrs["added"] = json.dumps(added)
 
             # sum the map block by block
             # each block is whole HDF5 chunks of the summed map or the number of pixels of chunk_size is None

@@ -88,6 +88,10 @@ Projections and HEALPix maps
    :toctree: generated
    :recursive:
 
+   lightcone_maps
+   lightcone_map_files
+   map_geometry
+   sph_kernels
    lightcone_projections
    beam_plotting
    healpix_map_utils

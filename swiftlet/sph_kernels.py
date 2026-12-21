@@ -1,6 +1,7 @@
 #!/bin/env python
 """
-This module is used to define the SPH kernels used by SWIFT simulations.
+This module contains the SPH kernels used in the FLAMINGO and COLIBRE simulations and methods to evaluate them when
+projected on to the sky for swiftlets smoothed map making modules.
 
 FLAMINGO and COLIBRE use different SPH kernels:
 
@@ -9,8 +10,8 @@ FLAMINGO and COLIBRE use different SPH kernels:
 
 The definitions of both kernels are from SWIFT's src/kernel_hydro.h (QUARTIC_SPLINE_KERNEL and HYDRO_DIMENSION_3D).
 
-This module uses the same ProjectedKernel class from LightconeIO's lightcone_io/kernel.py but for both the quartic
-spline and Wedland-C2 kernels.
+This module use ProjectedKernel class from LightconeIO's lightcone_io/kernel.py that has been edited to function with
+both the quartic spline and Wedland-C2 kernels.
 
 Here we adopt the same conventions as SWIFT and LightconeIO:
 
@@ -34,7 +35,6 @@ __all__ = [
     "KERNELS",
     "get_kernel",
     "kernel_from_snapshot",
-    "kernel_of_simulation",
     "ProjectedKernel",
     "WENDLAND_C2",
     "QUARTIC_SPLINE",
@@ -276,20 +276,6 @@ def kernel_from_snapshot(snapshot):
         return get_kernel(snapshot["HydroScheme"].attrs["Kernel function"])
     with h5py.File(snapshot, "r") as infile:
         return get_kernel(infile["HydroScheme"].attrs["Kernel function"])
-
-
-def kernel_of_simulation(simulation, snapshot_number=None):
-    """
-    Returns the SPHKernel a simulation was run with, from the HydroScheme/Kernel function of one of its snapshots.
-
-    :param  simulation:         the simulation
-    :type   simulation:         swiftlet.Simulation
-    :param  snapshot_number:    the snapshot to read it from. If None, the snapshot at redshift 0
-    :type   snapshot_number:    int
-    """
-    snap_nr = simulation.z0_snapshot if snapshot_number is None else int(snapshot_number)
-    with hdf5stream_reader.open_file(simulation.snapshot_file(snap_nr, 0), simulation.remote) as snapshot:
-        return get_kernel(snapshot["HydroScheme"].attrs["Kernel function"])
 
 
 class ProjectedKernel:

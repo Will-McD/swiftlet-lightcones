@@ -11,6 +11,8 @@ The main classes and functions can be imported from the package::
     orientation tables      read_orientation_tables, default_orientation_tables
     close repeats           find_close_cell_repeats
     projections             BeamProjection
+    maps                    SnapshotLightconeMap, make_healpix_map, make_beam_map, HealpixGeometry,
+                            BeamGridGeometry
 
 Everything else that is public is imported from the submodule it is in, e.g.
 ``from swiftlet.snapshot_orientation import write_orientation_tables``. The ``__all__`` of each submodule lists its
@@ -52,6 +54,12 @@ _PUBLIC_NAMES = {
     "find_close_cell_repeats": "repeat_check",
     # projecting and plotting beams
     "BeamProjection": "lightcone_projections",
+    # maps of lightcone particles: HEALPix and gnomonic
+    "SnapshotLightconeMap": "lightcone_maps",
+    "make_healpix_map": "lightcone_maps",
+    "make_beam_map": "lightcone_maps",
+    "HealpixGeometry": "map_geometry",
+    "BeamGridGeometry": "map_geometry",
 }
 
 _SUBMODULES = (
@@ -61,6 +69,9 @@ _SUBMODULES = (
     "flamingo_lightcones",
     "hdf5stream_reader",
     "healpix_map_utils",
+    "lightcone_maps",
+    "lightcone_map_files",
+    "map_geometry",
     "lightcone_projections",
     "mask_halos",
     "repeat_check",
@@ -71,6 +82,7 @@ _SUBMODULES = (
     "snapshot_units",
     "snapshot_redshifts",
     "soap_reader",
+    "sph_kernels",
     "threads",
 )
 
