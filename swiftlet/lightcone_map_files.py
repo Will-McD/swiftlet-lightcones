@@ -50,13 +50,14 @@ from .lightcone_maps import (
     _region_slices,
     _warn,
     add_pieces,
+    _rank_file,
     geometry_from_attributes,
     list_maps,
     _bounding_geometry,
     _raise_on_every_rank,
     _routing_geometry,
     _shared_kernel,
-    make_rank_maps,
+    make_empty_maps,
 )
 
 from .map_geometry import HealpixGeometry, _text, geometry_from_attributes, MapDistortionWarning, _warn_distortion
@@ -368,13 +369,16 @@ def write_shell_from_pieces(
     chunk_size=None,
     make_all_sky=True,
     comm=None,
+    file_per="rank",
 ):
     """
     Fill the maps of one shell from its particles, given piece by piece, and write them to the shell's files.
 
     The regions of files_per_pass files are filled together in one pass over the pieces, then written and dropped, so a
-    map of any size can be made. Each pass calls make_pieces again. Partial HEALPix maps are filled in one pass. Returns
-    the number of particles added::
+    map of any size can be made. Each pass calls make_pieces again. Partial HEALPix maps are filled in one pass.
+    With MPI, each MPI rank fills and writes its own files as either one file per pass (where nr_files is a multiple of
+    the number of ranks) or one file per node (with file_per="node") where the ranks of each node fill one file in one
+    pass. Returns the number of particles added::
 
         def pieces():
             properties = ["Masses", "SmoothingLengths"]
@@ -427,6 +431,8 @@ def write_shell_from_pieces(
     :type   make_all_sky:       bool
     :param  comm:               MPI communicator, called by every rank. If None, serial
     :type   comm:               mpi4py.MPI.Comm
+    :param  file_per:           with comm, "rank" (the default: files of each rank) or "node" (one file per node)
+    :type   file_per:           str
     """
     kernel = _shared_kernel(kernel)
 
@@ -444,6 +450,7 @@ def write_shell_from_pieces(
             dict(comoving_radii=comoving_radii, overwrite=overwrite, compression=compression),
             make_all_sky,
             comm,
+            file_per,
         )
     if not make_all_sky or getattr(geometry, "is_partial", False):
         if files_per_pass is not None:
@@ -509,6 +516,7 @@ def _write_shell_from_pieces_on_ranks(
     write_settings,
     make_all_sky,
     comm,
+    file_per,
 ):
     """
     write_shell_from_pieces on MPI ranks, and return the number of particles added on every rank.
@@ -537,17 +545,29 @@ def _write_shell_from_pieces_on_ranks(
     :type   make_all_sky:       bool
     :param  comm:               MPI communicator
     :type   comm:               mpi4py.MPI.Comm
+    :param  file_per:           "rank" or "node"
+    :type   file_per:           str
     """
     size, rank = comm.Get_size(), comm.Get_rank()
     if files_per_pass is not None:
         raise TypeError("on MPI ranks each rank fills one file per pass: give no files_per_pass")
 
-    if not make_all_sky or getattr(geometry, "is_partial", False):
-        if nr_files is not None and int(np.prod(nr_files)) != size:
-            raise ValueError(f"partial maps are written one file per rank: {size} files, not {nr_files}")
-        maps = make_rank_maps(geometry, list(value_functions), comm, make_all_sky=False, **map_settings)
+    partial = not make_all_sky or getattr(geometry, "is_partial", False)
+    if partial or file_per == "node":
+        # one pass: each rank's part of its own file, or its share of its node's file
+        nr_rank_files = _rank_file(comm, file_per)[1]
+        if nr_files is not None and int(np.prod(nr_files)) != nr_rank_files:
+            raise ValueError(
+                f"{'partial maps are' if partial else 'with file_per=node, maps are'} written one file per "
+                f"{file_per}: {nr_rank_files} files, not {nr_files}"
+            )
+
+        maps = make_empty_maps(
+            geometry, list(value_functions), make_all_sky=make_all_sky, comm=comm, file_per=file_per, **map_settings
+        )
+
         nr_added = add_pieces(maps, make_pieces(), ptype, value_functions, comm=comm, **fill_settings)
-        write_shell(maps, *shell, comm=comm, **write_settings)
+        write_shell(maps, *shell, comm=comm, file_per=file_per, **write_settings)
         return nr_added
 
     if nr_files is None:
@@ -609,6 +629,7 @@ def write_shell(
     overwrite=False,
     compression="gzip",
     comm=None,
+    file_per="rank",
 ):
     """
     Write the maps of a lightcone redshift shell to its files, with each file holding its part of every map.
@@ -635,39 +656,54 @@ def write_shell(
     :type   overwrite:      bool
     :param  compression:    HDF5 compression of the datasets (e.g. "gzip"), or None
     :type   compression:    str
-    :param  comm:           MPI communicator. Each rank writes its own part of each map (see make_rank_maps) as its
+    :param  comm:           MPI communicator. Each rank writes its own part of each map (see make_empty_maps) as its
                             file, with no nr_files. If None, serial
     :type   comm:           mpi4py.MPI.Comm
+    :param  file_per:       with comm, "rank" (each rank's own file) or "node": the ranks of each node send their
+                            shares to its first rank, which holds the node's part of each map while writing it. As
+                            the maps were made (see make_empty_maps)
+    :type   file_per:       str
     """
     if comm is not None:  # make maps split over multiple MPI ranks
         if nr_files is not None:
-            raise TypeError("on MPI ranks each rank writes its own part as one file: give no nr_files")
+            raise TypeError("on MPI ranks each rank (or node) writes its own part as one file: give no nr_files")
+        file_nr, nr_rank_files, file_comm = _rank_file(comm, file_per)
         for name in sorted(maps):
-            lightcone_map, error = maps[name], None
+            lightcone_map, error, file_map = maps[name], None, None
+
             # the whole map's pixels, from every rank's part (a partial map's parts are its files' pixels)
             parts = comm.allgather(_routing_geometry(lightcone_map.geometry))
+
             try:
-                if lightcone_map.ipix is not None:
-                    whole, nr_rank_files = None, comm.Get_size()
-                elif isinstance(parts[0], HealpixGeometry):
-                    whole, nr_rank_files = HealpixGeometry(parts[0].nside, parts[0].nest), comm.Get_size()
-                else:
-                    whole, nr_rank_files = _bounding_geometry(parts), (comm.Get_size(), 1)
-                write_shell_file(
-                    lightcone_map,
-                    basedir,
-                    basename,
-                    shell_nr,
-                    comm.Get_rank(),
-                    nr_rank_files,
-                    name,
-                    map_geometry=whole,
-                    comoving_radii=comoving_radii,
-                    overwrite=overwrite,
-                    compression=compression,
-                )
+                file_map = _file_map(lightcone_map, file_comm)
             except Exception as raised:  # raised on every rank
                 error = raised
+
+            try:
+                if file_map is None:
+                    pass  # another rank of the node writes its file
+                elif lightcone_map.ipix is not None:
+                    whole, nr = None, nr_rank_files
+                elif isinstance(parts[0], HealpixGeometry):
+                    whole, nr = HealpixGeometry(parts[0].nside, parts[0].nest), nr_rank_files
+                else:
+                    whole, nr = _bounding_geometry(parts), (nr_rank_files, 1)
+                if file_map is not None:
+                    write_shell_file(
+                        file_map,
+                        basedir,
+                        basename,
+                        shell_nr,
+                        file_nr,
+                        nr,
+                        name,
+                        map_geometry=whole,
+                        comoving_radii=comoving_radii,
+                        overwrite=overwrite,
+                        compression=compression,
+                    )
+            except Exception as raised:  # raised on every rank
+                error = error or raised
             _raise_on_every_rank(comm, error)
         return
     for name, lightcone_map in maps.items():  # make maps in serial
@@ -685,6 +721,49 @@ def write_shell(
                 overwrite=overwrite,
                 compression=compression,
             )
+
+
+def _file_map(lightcone_map, file_comm):
+    """
+    Returns the part of a map in a file shared by several ranks, put together from their shares on the file's first
+    rank (None on the others), or the map itself if the rank writes its own file.
+
+    Called by every rank of the file. The shares are sent one after another, so the first rank holds the file's part
+    of the map besides its own share.
+
+    :param  lightcone_map:  this rank's share of the map
+    :type   lightcone_map:  swiftlet.lightcone_maps.SnapshotLightconeMap
+    :param  file_comm:      the ranks sharing the file, in order, or None for a rank's own file
+    :type   file_comm:      mpi4py.MPI.Comm
+    """
+    from .mpi_support import receive_array, send_array
+
+    if file_comm is None or file_comm.Get_size() == 1:
+        return lightcone_map
+
+    geometries = file_comm.gather(_routing_geometry(lightcone_map.geometry), root=0)
+    partial = lightcone_map.ipix is not None
+
+    if file_comm.Get_rank() != 0:
+        if partial:
+            send_array(lightcone_map.ipix, 0, file_comm)
+        send_array(lightcone_map.values, 0, file_comm)
+        return None
+
+    ipix, values = [lightcone_map.ipix], [lightcone_map.values]
+    for source in range(1, file_comm.Get_size()):
+        if partial:
+            ipix.append(receive_array(source, file_comm))
+        values.append(receive_array(source, file_comm))
+
+    first = geometries[0]
+    if isinstance(first, HealpixGeometry):  # consecutive ranges of pixels
+        pixel_range = (first.pixel_range[0], geometries[-1].pixel_range[1])
+        geometry = HealpixGeometry(first.nside, first.nest, pixel_range, ipix=np.concatenate(ipix) if partial else None)
+    else:  # consecutive bands of columns
+        geometry = _bounding_geometry(geometries)
+
+    return lightcone_map._with_pixels(geometry, np.concatenate(values))
 
 
 def _whole_geometry(dataset):

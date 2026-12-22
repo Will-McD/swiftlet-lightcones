@@ -25,6 +25,9 @@ MPI_INSTALL_HINT = (
 # set by the launchers of MPI programs: Open MPI, MPICH and Intel MPI (PMI), and PMIx (e.g. Slurm's srun)
 MPI_LAUNCHER_VARIABLES = ("OMPI_COMM_WORLD_SIZE", "PMI_SIZE", "PMIX_RANK")
 
+# the most elements of an array sent in one MPI message below MPI's limit of 2^31 - 1 elements
+MAX_MESSAGE_ELEMENTS = 2**26
+
 
 def import_mpi():
     """
@@ -153,3 +156,38 @@ def exchange_particles(part_dest, arrays, comm):
             raise RuntimeError("Can only exchange arrays with 1 or 2 dimensions")
 
     return recv_arrays
+
+
+def send_array(array, dest, comm):
+    """
+    Send a numpy array of any size to another rank, in messages of at most MAX_MESSAGE_ELEMENTS elements.
+
+    :param  array:  the array
+    :type   array:  numpy.ndarray
+    :param  dest:   the rank receiving it (with receive_array)
+    :type   dest:   int
+    :param  comm:   MPI communicator
+    :type   comm:   mpi4py.MPI.Comm
+    """
+    array = native_endian(np.ascontiguousarray(array))
+    comm.send((array.shape, array.dtype.str), dest=dest)
+    flat = array.reshape(-1)
+    for start in range(0, flat.size, MAX_MESSAGE_ELEMENTS):
+        comm.Send(flat[start : start + MAX_MESSAGE_ELEMENTS], dest=dest)
+
+
+def receive_array(source, comm):
+    """
+    Returns a numpy array sent by send_array from another rank.
+
+    :param  source: the rank sending it
+    :type   source: int
+    :param  comm:   MPI communicator
+    :type   comm:   mpi4py.MPI.Comm
+    """
+    shape, dtype = comm.recv(source=source)
+    array = np.empty(shape, dtype=dtype)
+    flat = array.reshape(-1)
+    for start in range(0, flat.size, MAX_MESSAGE_ELEMENTS):
+        comm.Recv(flat[start : start + MAX_MESSAGE_ELEMENTS], source=source)
+    return array

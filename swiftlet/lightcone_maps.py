@@ -31,6 +31,9 @@ A shell can be read and added piece by piece (:func:`shell_pieces`, :func:`add_p
     pieces = shell_pieces(all_sky, (0.0, 0.1), "PartType0", properties, max_particles_per_read=10**7)
     add_pieces({"GasMass": mass_map}, pieces, "PartType0", {"GasMass": gas_mass})
 
+With MPI (``comm=``) each rank fills its own part of each map with its own particles, and the particles are sent
+to the ranks whose parts they reach. :func:`make_empty_maps` makes empty maps to fill with :func:`add_pieces`: several
+maps at once, a gnomonic map in regions, or each rank's part.
 """
 
 import numpy as np
@@ -72,14 +75,13 @@ __all__ = [
     "shifted_beam_vector",
     "make_healpix_map",
     "make_gnomonic_map",
-    "make_region_maps",
+    "make_empty_maps",
     "shell_pieces",
     "add_pieces",
     "list_maps",
     "get_angular_hsml",
     "plan_beam_windows",
     "BeamWindow",
-    "make_rank_maps",
 ]
 
 
@@ -136,6 +138,9 @@ SAME_LIGHTCONE_NAMES = (
 
 # the sides of a map a map can be added on with SnapshotLightconeMap.join: add_to_side is (-x, +x, -y, +y)
 JOIN_SIDES = ("-x", "+x", "-y", "+y")
+
+# with MPI, the files a shell's maps are written to: one per rank, or one per node (see make_empty_maps)
+FILE_PER = ("rank", "node")
 
 
 def shifted_beam_vector(input_beam_vector, dx_deg=0.0, dy_deg=0.0, input_square_rotation_deg=0.0):
@@ -397,6 +402,8 @@ def make_healpix_map(
     nest=False,
     chunk_size=None,
     make_all_sky=True,
+    comm=None,
+    file_per="rank",
 ):
     """
     Returns a HEALPix map (a SnapshotLightconeMap) of lightcone particles, all-sky or partial.
@@ -414,6 +421,8 @@ def make_healpix_map(
     covering less than 45% of the sky gives a MapCoverageWarning. Using a beam to fill a all-sky HEALPix map is not
     advised as 1) if the beams on-sky area is too small it will not be visible and 2) it is inefficient as the pixels
     not within the beams area are still held in memory.
+
+    Every MPI rank calls it with its own particles and gets its own part of the map (see make_empty_maps).
 
     Returns the map as a unyt array in the units of the values, shape (12 nside^2,): the sum of the values in each
     pixel.
@@ -441,11 +450,22 @@ def make_healpix_map(
     :type   chunk_size:     int
     :param  make_all_sky:   If False, make a partial map with only the pixels the particles reach
     :type   make_all_sky:   bool
+    :param  comm:           MPI communicator: this rank's part of the map, filled with every rank's particles. If
+                            None, serial
+    :type   comm:           mpi4py.MPI.Comm
+    :param  file_per:       with comm, the files the map is written to: "rank" or "node", see make_empty_maps
+    :type   file_per:       str
     """
-    lightcone_map = SnapshotLightconeMap(
-        nside, nest=nest, kernel=kernel, simulation=simulation, make_all_sky=make_all_sky
-    )
-    return lightcone_map.add(particles, ptype, value_function, smooth=smooth, chunk_size=chunk_size)
+    lightcone_map = make_empty_maps(
+        HealpixGeometry(nside, nest=nest),
+        ["map"],
+        kernel=kernel,
+        simulation=simulation,
+        make_all_sky=make_all_sky,
+        comm=comm,
+        file_per=file_per,
+    )["map"]
+    return lightcone_map.add(particles, ptype, value_function, smooth=smooth, chunk_size=chunk_size, comm=comm)
 
 
 def make_gnomonic_map(
@@ -458,12 +478,18 @@ def make_gnomonic_map(
     smooth=True,
     kernel=None,
     simulation=None,
+    comm=None,
+    file_per="rank",
 ):
     """
     Returns a gnomonic map of a beam lightcone's particles on a grid in the angles from its axis.
 
+
     IMPORTANT: A lightcone holds only the particles inside its beam, so the pixels near the beam's edge miss the values
     that would be added by the particles just outside the beam.
+
+    Every MPI rank calls it with its own particles (with the lightcone's metadata, or the grid given) and gets its own
+    part of the map, a band of its columns (see make_empty_maps).
 
     :param  particles:      particles of a beam lightcone
     :type   particles:      swiftlet.snapshot_lightcone.LightconeOutput
@@ -483,6 +509,11 @@ def make_gnomonic_map(
     :type   kernel:         str or SPHKernel or swiftlet.sph_kernels.ProjectedKernel
     :param  simulation:     the simulation, to read its kernel from. If None, use the particles' metadata
     :type   simulation:     swiftlet.simulation_suites.Simulation
+    :param  comm:           MPI communicator: this rank's part of the map, filled with every rank's particles. If
+                            None, serial
+    :type   comm:           mpi4py.MPI.Comm
+    :param  file_per:       with comm, the files the map is written to: "rank" or "node", see make_empty_maps
+    :type   file_per:       str
     """
     if (geometry is None) == (pixel_size_deg is None):
         raise TypeError("give pixel_size_deg (for a grid just covering the beam) or geometry, not both")
@@ -492,9 +523,10 @@ def make_gnomonic_map(
         metadata = dict(getattr(data, "metadata", None) or getattr(particles, "metadata", None) or {})
         geometry = GnomonicGeometry.from_metadata(metadata, pixel_size_deg, padding_deg=padding_deg)
 
-    lightcone_map = SnapshotLightconeMap(geometry=geometry, kernel=kernel, simulation=simulation)
-
-    return lightcone_map.add(particles, ptype, value_function, smooth=smooth)
+    lightcone_map = make_empty_maps(
+        geometry, ["map"], kernel=kernel, simulation=simulation, comm=comm, file_per=file_per
+    )["map"]
+    return lightcone_map.add(particles, ptype, value_function, smooth=smooth, comm=comm)
 
 
 def _region_slices(geometry, offset):
@@ -534,57 +566,103 @@ def _bounding_geometry(geometries, clear_beam=False):
     return grid
 
 
-def make_region_maps(geometry, max_npix=None, nr_regions=None, kernel=None, simulation=None, units=None):
+def _node_comm(comm):
     """
-    Returns empty maps of the regions of a gnomonic map's grid, e.g. to fill a grid too large to fill whole.
+    Returns the communicator of the ranks on this rank's node (those sharing its memory), in the order of their ranks.
 
-    Fill them with add_pieces and put them together with SnapshotLightconeMap.from_regions.
-
-    :param  geometry:   the grid (any size)
-    :type   geometry:   GnomonicGeometry
-    :param  max_npix:   the most pixels along each side of a region. If None and nr_regions is None, MAX_SIDE_NPIX
-    :type   max_npix:   int
-    :param  nr_regions: number of sub-regions: along x and y for a gnomonic map, in place of max_npix; of a HEALPix map
-                        (bands of rings), needed
-    :type   nr_regions: int or tuple
-    :param  kernel:     the SPH kernel, see SnapshotLightconeMap
-    :type   kernel:     str or SPHKernel or swiftlet.sph_kernels.ProjectedKernel
-    :param  simulation: the simulation, see SnapshotLightconeMap
-    :type   simulation: swiftlet.simulation_suites.Simulation
-    :param  units:      units of the maps, see SnapshotLightconeMap
-    :type   units:      str or unyt.unit_object.Unit
+    :param  comm:   MPI communicator
+    :type   comm:   mpi4py.MPI.Comm
     """
-    if not isinstance(geometry, GnomonicGeometry):
-        raise TypeError(
-            "only gnomonic maps are made of regions: a HEALPix map of part of the sky is a partial map "
-            "(make_all_sky=False)"
-        )
-    regions = geometry.regions(max_npix=max_npix, nr_regions=nr_regions)
-    kernel = _shared_kernel(kernel)
-    return [
-        SnapshotLightconeMap(geometry=region, kernel=kernel, simulation=simulation, units=units) for region in regions
-    ]
+    from .mpi_support import import_mpi
+
+    return comm.Split_type(import_mpi().COMM_TYPE_SHARED, key=comm.Get_rank())
 
 
-def make_rank_maps(geometry, names, comm, kernel=None, simulation=None, units=None, make_all_sky=True):
+def _rank_file(comm, file_per):
     """
-    Returns this MPI rank's part of each of several maps of the same pixels, {name: SnapshotLightconeMap}.
+    Returns this rank's file (its number, the number of files, the ranks sharing it or None if its own).
 
-    Each rank's part is the file it writes, ``shell_file_regions(geometry, nr_ranks)[rank]`` gives an equal range of an
-    all-sky map's pixels, a band of a gnomonic map's columns, or the pixels a partial map's particles reach in the
-    rank's range.
-    Called by every rank::
+    Called by every rank and a node's file is numbered by the node's first rank, so the files follow the ranks.
 
-        maps = make_rank_maps(HealpixGeometry(4096), ["GasMass"], comm, make_all_sky=False)
+    :param  comm:       MPI communicator
+    :type   comm:       mpi4py.MPI.Comm
+    :param  file_per:   "rank" or "node"
+    :type   file_per:   str
+    """
+    if file_per not in FILE_PER:
+        raise ValueError(f"file_per must be one of {FILE_PER}, not {file_per!r}")
+    if file_per == "rank":
+        return comm.Get_rank(), comm.Get_size(), None
+    node = _node_comm(comm)
+    first = min(node.allgather(comm.Get_rank()))
+    firsts = sorted(set(comm.allgather(first)))
+    return firsts.index(first), len(firsts), node
+
+
+def _rank_region(whole, comm, file_per):
+    """
+    Returns this rank's part of a map: its file's region (see shell_file_regions), or its share of its node's file.
+
+    :param  whole:      the whole map's pixels
+    :type   whole:      HealpixGeometry or GnomonicGeometry
+    :param  comm:       MPI communicator
+    :type   comm:       mpi4py.MPI.Comm
+    :param  file_per:   "rank" or "node"
+    :type   file_per:   str
+    """
+    from .lightcone_map_files import shell_file_regions
+
+    file_nr, nr_files, file_comm = _rank_file(comm, file_per)
+    healpix = isinstance(whole, HealpixGeometry)
+    region = shell_file_regions(whole, nr_files if healpix else (nr_files, 1))[file_nr]
+
+    if file_comm is None or file_comm.Get_size() == 1:
+        return region
+    share, nr_shares = file_comm.Get_rank(), file_comm.Get_size()
+
+    if not healpix:
+        return region.regions(nr_regions=(nr_shares, 1))[share]  # a band of the file's columns
+
+    first, end = region.pixel_range
+    if end - first < nr_shares:
+        raise ValueError(f"{nr_shares} ranks share a file of only {end - first} pixels")
+
+    edges = first + (np.arange(nr_shares + 1) * (end - first)) // nr_shares
+
+    return HealpixGeometry(region.nside, region.nest, (int(edges[share]), int(edges[share + 1])))
+
+
+def make_empty_maps(
+    geometry,
+    names,
+    kernel=None,
+    simulation=None,
+    units=None,
+    make_all_sky=True,
+    nr_regions=None,
+    max_npix=None,
+    comm=None,
+    file_per="rank",
+):
+    """
+    Returns empty maps of the same pixels, {name: map}, to fill from the pieces of a shell with add_pieces.
+
+    Each map is the whole map; or, with nr_regions or max_npix, a list of the regions of a gnomonic map too large to
+    fill whole (put together with SnapshotLightconeMap.from_regions); or, with comm, this MPI rank's part of the map.
+    The maps share one tabulated kernel. On MPI ranks, called by every rank::
+
+        maps = make_empty_maps(HealpixGeometry(4096), ["GasMass"], make_all_sky=False, comm=comm)
         pieces = shell_pieces(all_sky, (0.1, 0.2), "PartType0", ["Masses", "SmoothingLengths"], comm=comm)
         add_pieces(maps, pieces, "PartType0", {"GasMass": gas_mass}, comm=comm)
+
+    A rank's part is what it writes (write_shell with comm): with file_per "rank", its own file, an equal range of an
+    all-sky map's pixels or a band of a gnomonic map's columns; with "node", its share of its node's file. A partial
+    map's part holds the pixels its particles reach in that range.
 
     :param  geometry:       the whole maps' pixels
     :type   geometry:       HealpixGeometry or GnomonicGeometry
     :param  names:          names of the maps
     :type   names:          list of str
-    :param  comm:           MPI communicator
-    :type   comm:           mpi4py.MPI.Comm
     :param  kernel:         the SPH kernel, see SnapshotLightconeMap
     :type   kernel:         str or SPHKernel or swiftlet.sph_kernels.ProjectedKernel
     :param  simulation:     the simulation, see SnapshotLightconeMap
@@ -593,25 +671,49 @@ def make_rank_maps(geometry, names, comm, kernel=None, simulation=None, units=No
     :type   units:          str or unyt.unit_object.Unit
     :param  make_all_sky:   If False, partial HEALPix maps
     :type   make_all_sky:   bool
+    :param  nr_regions:     number of regions of a gnomonic map along x and y (not with comm)
+    :type   nr_regions:     tuple of int
+    :param  max_npix:       the most pixels along each side of a region, in place of nr_regions
+    :type   max_npix:       int
+    :param  comm:           MPI communicator: this rank's part of each map. If None, serial
+    :type   comm:           mpi4py.MPI.Comm
+    :param  file_per:       with comm, the files the maps are written to: "rank" (each rank's own) or "node"
+    :type   file_per:       str
     """
-    from .lightcone_map_files import shell_file_regions
+    names = [names] if isinstance(names, str) else list(names)
 
     partial = not make_all_sky or getattr(geometry, "is_partial", False)
     if partial and not isinstance(geometry, HealpixGeometry):
         raise TypeError(f"make_all_sky=False is for a partial HEALPix map, not of {geometry!r}")
 
-    whole = HealpixGeometry(geometry.nside, geometry.nest) if partial else geometry
-    nr_files = comm.Get_size() if isinstance(whole, HealpixGeometry) else (comm.Get_size(), 1)
-    region = shell_file_regions(whole, nr_files)[comm.Get_rank()]
+    in_regions = nr_regions is not None or max_npix is not None
+    if in_regions and not isinstance(geometry, GnomonicGeometry):
+        raise TypeError(
+            "only gnomonic maps are made of regions: a HEALPix map of part of the sky is a partial map "
+            "(make_all_sky=False)"
+        )
 
-    if partial:
-        region = HealpixGeometry(region.nside, region.nest, region.pixel_range, ipix=np.zeros(0, dtype=np.int64))
+    if in_regions and comm is not None:
+        raise TypeError(
+            "give nr_regions or max_npix (regions filled in serial) or comm (a part on each rank), not both"
+        )
 
-    kernel = _shared_kernel(kernel)
+    if file_per not in FILE_PER:
+        raise ValueError(f"file_per must be one of {FILE_PER}, not {file_per!r}")
 
-    return {
-        name: SnapshotLightconeMap(geometry=region, kernel=kernel, simulation=simulation, units=units) for name in names
-    }
+    settings = dict(kernel=_shared_kernel(kernel), simulation=simulation, units=units)
+    if comm is not None:
+        whole = HealpixGeometry(geometry.nside, geometry.nest) if partial else geometry
+        region = _rank_region(whole, comm, file_per)
+        if partial:
+            region = HealpixGeometry(region.nside, region.nest, region.pixel_range, ipix=np.zeros(0, dtype=np.int64))
+        return {name: SnapshotLightconeMap(geometry=region, **settings) for name in names}
+
+    if in_regions:
+        regions = geometry.regions(max_npix=max_npix, nr_regions=nr_regions)
+        return {name: [SnapshotLightconeMap(geometry=region, **settings) for region in regions] for name in names}
+
+    return {name: SnapshotLightconeMap(geometry=geometry, make_all_sky=make_all_sky, **settings) for name in names}
 
 
 class SnapshotLightconeMap:
@@ -858,7 +960,8 @@ class SnapshotLightconeMap:
         """
         Add the particles (of one type) from a lightcone to the map.
 
-        Returns the map. To add a shell piece by piece, or to several maps at once (see add_pieces).
+        Returns the map. To add a shell piece-by-piece, or to several maps at once (see add_pieces).
+        If ``comm=``, then each MPI adds its own particles to its own part of the map (see make_empty_maps).
 
         :param  particles:      the particles, as place_snapshot_particles_in_shell returns them
         :type   particles:      swiftlet.snapshot_lightcone.LightconeOutput
@@ -1202,7 +1305,7 @@ class SnapshotLightconeMap:
     @classmethod
     def from_regions(cls, region_maps, geometry=None):
         """
-        Returns one map of the regions filled with the same particles (see make_region_maps and add_to_regions).
+        Returns one map of the regions of a gnomonic map filled with the same particles (see make_empty_maps).
 
         :param  region_maps:    the sub-regions of a whole map.
         :type   region_maps:    list of SnapshotLightconeMap
@@ -1513,7 +1616,7 @@ def add_pieces(maps, pieces, ptype, value_functions, smooth=True, allow_overlap=
     particles were added at once, each recording the shell once. Each region gets only the particles reaching it. All
     the regions are held at once: to fill more, use several passes (see lightcone_map_files.write_shell_from_pieces)::
 
-        maps = {"GasMass": make_region_maps(geometry, nr_regions=(2, 2))}
+        maps = {"GasMass": make_empty_maps(geometry, nr_regions=(2, 2))}
         pieces = shell_pieces(beam, (0.1, 0.2), "PartType0", ["Masses", "SmoothingLengths"])
         add_pieces(maps, pieces, "PartType0", {"GasMass": gas_mass})
 
