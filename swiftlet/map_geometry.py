@@ -3,9 +3,9 @@
 Module for handling the pixels of SWIFTLET's lightcone maps and how particles are added to them.
 
 :class:`HealpixGeometry` describes a HEALPix map (all-sky, a range of its pixels, or a partial map) and
-:class:`BeamGridGeometry` a grid in the angles from a beam's axis (whole, or a window of a larger grid). Each finds the
+:class:`GnomonicGeometry` a grid in the angles from a beam's axis (whole, or a window of a larger grid). Each finds the
 particles reaching its pixels (``reaching``) and adds their values smoothed by the projected SPH kernel (``deposit``):
-with healpy for HEALPix maps, and on all of SWIFTLET's threads (numba) for beam grids.
+with healpy for HEALPix maps, and on all of SWIFTLET's threads (numba) for gnomonic maps.
 :class:`~swiftlet.lightcone_maps.SnapshotLightconeMap` holds a map of either.
 
 Geometries can be defined or imported from either a lightcones metadata or another map.
@@ -28,12 +28,12 @@ except ImportError:
 
 __all__ = [
     "HealpixGeometry",
-    "BeamGridGeometry",
-    "PixelSums",
+    "GnomonicGeometry",
     "geometry_from_attributes",
     "in_lightcone_beam",
     "lightcone_solid_angle",
     "MapCoverageWarning",
+    "MapDistortionWarning",
 ]
 
 # number of particles whose pixels are found and weighted at once, to limit memory
@@ -92,6 +92,105 @@ def _warn(m, category):
     warnings.warn(m, category, stacklevel=level)
 
 
+def _warn_distortion(geometry, name=None):
+    """
+    Warn (MapDistortionWarning) if a joined map's pixels differ in area by more than MAX_PIXEL_AREA_VARIATION.
+
+    :param  geometry:   the joined map's pixels
+    :type   geometry:   GnomonicGeometry
+    :param  name:       the map's name, for the warning
+    :type   name:       str
+    """
+    smallest, largest = _pixel_area_range(geometry)
+    if smallest < (1.0 - MAX_PIXEL_AREA_VARIATION) * largest:
+        _warn(
+            f"the pixels of the joined map{'' if name is None else ' ' + name} differ in area by "
+            f"{1.0 - smallest / largest:.1%} (more than {MAX_PIXEL_AREA_VARIATION:.0%}): it reaches "
+            f"{max(geometry.half_width_deg):.3g} deg from the lattice's axis, where the gnomonic projection stretches "
+            "the pixels",
+            MapDistortionWarning,
+        )
+
+
+def _pixel_area_range(geometry):
+    """
+    Returns the range of pixel areas [steradian] in a gnomonic map as a tuple(corner pixels, pixels closest to beam axis
+    ).
+
+    Note a gnomonic projection's pixels area on the celestial sphere shrink away from the axis.
+
+    :param  geometry:   the grid
+    :type   geometry:   GnomonicGeometry
+    """
+    nx, ny = geometry.shape
+    nearest = [int(np.clip(np.round(-f - 0.5), 0, n - 1)) for f, n in zip(geometry.first_pixel, geometry.shape)]
+    areas = []
+    for i, j in ((0, 0), (0, ny - 1), (nx - 1, 0), (nx - 1, ny - 1), tuple(nearest)):
+        pixel = geometry.window((geometry.first_pixel[0] + i, geometry.first_pixel[1] + j), (1, 1))
+        areas.append(float(pixel.pixel_area[0, 0]))
+    return min(areas), max(areas)
+
+
+def _unit_vectors(vectors):
+    """
+    Returns vectors of shape (N, 3) scaled to unit length, (0, 0, 1) for a zero vector (a particle at the observer).
+
+    :param  vectors:    the vectors
+    :type   vectors:    numpy.ndarray
+    """
+    norm = np.sqrt(np.sum(vectors**2, axis=1))[:, None]
+    with np.errstate(invalid="ignore"):
+        unit = vectors / norm
+    return np.where(norm > 0, unit, np.array([0.0, 0.0, 1.0]))
+
+
+def _text(value):
+    """Returns an attribute as text (h5py may read strings as bytes)."""
+    return value.decode() if isinstance(value, bytes) else str(value)
+
+
+def _beam_shape(ang_radius_deg, ang_side_length_deg):
+    """
+    Returns a beam's radius and side [deg] as floats or None, checked: at most one given, and positive.
+
+    :param  ang_radius_deg:         radius [deg] of a circular beam, or None
+    :type   ang_radius_deg:         float
+    :param  ang_side_length_deg:    side [deg] of a square beam, or None
+    :type   ang_side_length_deg:    float
+    """
+    if ang_radius_deg is not None and ang_side_length_deg is not None:
+        raise TypeError("give ang_radius_deg for a circular beam or ang_side_length_deg for a square one, not both")
+    for name, value in (("ang_radius_deg", ang_radius_deg), ("ang_side_length_deg", ang_side_length_deg)):
+        if value is not None and not value > 0:
+            raise ValueError(f"{name} must be positive, not {value}")
+    return tuple(None if value is None else float(value) for value in (ang_radius_deg, ang_side_length_deg))
+
+
+def _in_beam(vectors, axis, side_axes, ang_radius_deg=None, ang_side_length_deg=None):
+    """
+    Returns True for the directions inside a circular or square beam.
+
+    :param  vectors:                unit vectors of the directions, shape (N, 3)
+    :type   vectors:                numpy.ndarray
+    :param  axis:                   unit vector of the beam's axis
+    :type   axis:                   numpy.ndarray
+    :param  side_axes:              the square beam's side axes (u, v)
+    :type   side_axes:              tuple of numpy.ndarray
+    :param  ang_radius_deg:         radius [deg] of a circular beam
+    :type   ang_radius_deg:         float
+    :param  ang_side_length_deg:    side [deg] of a square beam, in place of ang_radius_deg
+    :type   ang_side_length_deg:    float
+    """
+    along = vectors @ axis
+    if ang_side_length_deg is not None:
+        half = 0.5 * np.deg2rad(float(ang_side_length_deg))
+        u, v = side_axes
+        x, y = np.arctan2(vectors @ u, along), np.arctan2(vectors @ v, along)
+        return (along > 0) & (np.abs(x) <= half) & (np.abs(y) <= half)
+    chord = np.linalg.norm(vectors - axis, axis=-1)
+    return 2.0 * np.arcsin(np.minimum(0.5 * chord, 1.0)) <= np.deg2rad(float(ang_radius_deg))
+
+
 def lightcone_solid_angle(metadata):
     """
     Returns the solid angle [steradian] of a lightcone from its metadata, None if the metadata doesn't say.
@@ -127,16 +226,14 @@ def in_lightcone_beam(metadata, vectors):
     vectors = np.asarray(vectors, dtype=float).reshape(-1, 3)
     if metadata.get("lightcone_type") not in beam_lightcone_types or metadata.get("beam_vector") is None:
         return np.ones(len(vectors), dtype=bool)
+
     axis = np.asarray(metadata["beam_vector"], dtype=float)
     axis = axis / np.linalg.norm(axis)
-    along = vectors @ axis
-    if metadata.get("ang_side_length_deg") is not None:
-        half = 0.5 * np.deg2rad(float(metadata["ang_side_length_deg"]))
-        u, v = SnapshotSquareBeam.side_axes_of(axis, metadata.get("square_rotation_deg") or 0.0)
-        x, y = np.arctan2(vectors @ u, along), np.arctan2(vectors @ v, along)
-        return (along > 0) & (np.abs(x) <= half) & (np.abs(y) <= half)
-    chord = np.linalg.norm(vectors - axis, axis=1)
-    return 2.0 * np.arcsin(np.minimum(0.5 * chord, 1.0)) <= np.deg2rad(float(metadata["ang_radius_deg"]))
+
+    side = metadata.get("ang_side_length_deg")
+    side_axes = SnapshotSquareBeam.side_axes_of(axis, metadata.get("square_rotation_deg") or 0.0)
+
+    return _in_beam(vectors, axis, side_axes, metadata.get("ang_radius_deg") if side is None else None, side)
 
 
 def geometry_from_attributes(attrs, ipix=None):
@@ -148,47 +245,45 @@ def geometry_from_attributes(attrs, ipix=None):
     :param  ipix:   a partial HEALPix map's ipix dataset
     :type   ipix:   h5py.Dataset
     """
-
-    def text(value):
-        return value.decode() if isinstance(value, bytes) else str(value)
-
-    kind = text(attrs.get("geometry", "HEALPix"))
+    kind = _text(attrs.get("geometry", "HEALPix"))
     if kind == "HEALPix partial":
         if ipix is None:
             raise ValueError("a partial HEALPix map's pixels are given by its ipix dataset")
+        pixel_range = attrs.get("pixel_range")
         return HealpixGeometry(
-            int(np.ravel(ipix.attrs["nside"])[0]), nest=text(ipix.attrs["order"]) == "NESTED", ipix=ipix[...]
+            int(np.ravel(ipix.attrs["nside"])[0]),
+            nest=_text(ipix.attrs["order"]) == "NESTED",
+            pixel_range=None if pixel_range is None else tuple(int(p) for p in pixel_range),
+            ipix=ipix[...],
         )
 
     if kind == "HEALPix":
         pixel_range = attrs.get("pixel_range")
         return HealpixGeometry(
             int(np.ravel(attrs["nside"])[0]),  # a number or an array as lightcone_io writes it
-            nest=text(attrs["ordering"]) == "NEST",
+            nest=_text(attrs["ordering"]) == "NEST",
             pixel_range=None if pixel_range is None else tuple(int(p) for p in pixel_range),
         )
 
-    if kind == "beam grid":
+    if kind == "gnomonic":
 
-        def number_or_none(name, old_name):  # old_name for backwards compatibility
-            value = attrs.get(name, attrs.get(old_name, "none"))
-            return None if text(value) == "none" else float(np.ravel(value)[0])  # same as lightcone_io writes
+        def number_or_none(name):
+            return None if _text(attrs[name]) == "none" else float(np.ravel(attrs[name])[0])
 
         pixel_size_deg = float(np.ravel(attrs["pixel_size_deg"])[0])  # same as lightcone_io writes
-        grid = BeamGridGeometry(
-            attrs["grid_axis"] if "grid_axis" in attrs else attrs["beam_vector"],  # beam_vector: maps written before
+        grid = GnomonicGeometry(
+            attrs["grid_axis"],
             pixel_size_deg,  # one pixel each side, replaced by the window written
             pixel_size_deg,
-            side_axes=tuple(attrs["grid_side_axes"] if "grid_side_axes" in attrs else attrs["side_axes"]),
-            ang_radius_deg=number_or_none("lightcone_ang_radius_deg", "beam_radius_deg"),
-            ang_side_length_deg=number_or_none("lightcone_ang_side_length_deg", "beam_side_deg"),
+            side_axes=tuple(attrs["grid_side_axes"]),
+            ang_radius_deg=number_or_none("lightcone_ang_radius_deg"),
+            ang_side_length_deg=number_or_none("lightcone_ang_side_length_deg"),
         )
         grid._set_window(tuple(attrs["first_pixel"]), tuple(attrs["shape"]))
 
-        if "lightcone_beam_vector" in attrs:
-            beam = np.asarray(attrs["lightcone_beam_vector"], dtype=float)
-            grid.beam_axis = beam / np.linalg.norm(beam)
-            grid.beam_side_axes = tuple(np.asarray(a, dtype=float) for a in attrs["lightcone_beam_side_axes"])
+        beam = np.asarray(attrs["lightcone_beam_vector"], dtype=float)
+        grid.beam_axis = beam / np.linalg.norm(beam)
+        grid.beam_side_axes = tuple(np.asarray(a, dtype=float) for a in attrs["lightcone_beam_side_axes"])
 
         return grid
 
@@ -210,8 +305,9 @@ class HealpixGeometry:
         :param  nest:           If True, the nested ordering, otherwise ring ordering
         :type   nest:           bool
         :param  pixel_range:    pixels first to end - 1 of the map, (first, end). If None, use the whole map
-        :type   pixel_range:    tuple of two ints
-        :param  ipix:           HEALPix indices of a partial map's pixels, sorted without repeats (not with pixel_range)
+        :type   pixel_range:    tuple
+        :param  ipix:           HEALPix indices of a partial map's pixels, sorted without repeats, within pixel range if
+                                given (an MPI ranks part of the map)
         :type   ipix:           numpy.ndarray
         """
         import healpy as hp
@@ -234,16 +330,23 @@ class HealpixGeometry:
         self.pixel_range = (first, end)
         self.ipix = None
         if ipix is not None:
-            if pixel_range is not None:
-                raise TypeError("give pixel_range for a range of the map's pixels or ipix for a partial map, not both")
             self.ipix = np.asarray(ipix, dtype=np.int64).reshape(-1)
-            if np.any(np.diff(self.ipix) <= 0) or (
-                len(self.ipix) and not 0 <= self.ipix[0] <= self.ipix[-1] < self.npix
-            ):
-                raise ValueError(f"ipix must be sorted HEALPix indices of nside {self.nside}, without repeats")
-
+            if np.any(np.diff(self.ipix) <= 0) or (len(self.ipix) and not first <= self.ipix[0] <= self.ipix[-1] < end):
+                raise ValueError(
+                    f"ipix must be sorted HEALPix indices of nside {self.nside} from {first} to {end - 1}, without "
+                    "repeats"
+                )
         self.nr_pixels = end - first if self.ipix is None else len(self.ipix)  # of the map, range or partial map
         self.shape = (self.nr_pixels,)
+
+    def __getstate__(self):  # noqa: D105
+        return {k: v for k, v in self.__dict__.items() if k != "_hp"}  # healpy is imported again (to send to MPI ranks)
+
+    def __setstate__(self, state):  # noqa: D105
+        import healpy as hp
+
+        self.__dict__.update(state)
+        self._hp = hp
 
     @property
     def is_partial(self):
@@ -252,10 +355,10 @@ class HealpixGeometry:
 
     def __repr__(self):  # noqa: D105
         text = f"HEALPix nside {self.nside} ({'nest' if self.nest else 'ring'})"
-        if self.is_partial:
-            return text + f" partial, {self.nr_pixels} pixels"
+
         whole = self.pixel_range == (0, self.npix)
-        return text + ("" if whole else f" pixels {self.pixel_range[0]} to {self.pixel_range[1] - 1}")
+        text += "" if whole else f" pixels {self.pixel_range[0]} to {self.pixel_range[1] - 1}"
+        return text + (f" partial, {self.nr_pixels} pixels" if self.is_partial else "")
 
     def __eq__(self, other):  # noqa: D105
         if not isinstance(other, HealpixGeometry) or (other.nside, other.nest, other.pixel_range) != (
@@ -310,7 +413,7 @@ class HealpixGeometry:
         :param  search_radius:  angle [radian] within which each particle adds to pixels (0 for its own pixel only)
         :type   search_radius:  numpy.ndarray
         """
-        if self.nest or self.is_partial or self.pixel_range == (0, self.npix):
+        if self.nest or self.pixel_range == (0, self.npix):
             return np.ones(len(coordinates), dtype=bool)
 
         # the colatitudes of the range's first and last rings
@@ -331,7 +434,8 @@ class HealpixGeometry:
         lightcone_io doesn't take it for an all-sky map.
         """
         if self.is_partial:
-            return {"geometry": "HEALPix partial"}
+            whole = self.pixel_range == (0, self.npix)
+            return {"geometry": "HEALPix partial", **({} if whole else {"pixel_range": np.array(self.pixel_range)})}
         return {
             "geometry": "HEALPix",
             "nside": self.nside,
@@ -375,8 +479,8 @@ class HealpixGeometry:
             warning_str = (
                 f"HEALPix maps are all-sky and your {lightcone_type} lightcone covers {covers} of the sky, "
                 f"meaning a majority of the map will be empty but is still held in memory. A partial HEALPix map "
-                "(make_all_sky=False) holds only the pixels the particles reach, and a map on a beam grid "
-                "a beam grid (BeamGridGeometry, make_beam_map) only the beam",
+                "(make_all_sky=False) holds only the pixels the particles reach, and a map on a gnomonic map "
+                "a gnomonic map (GnomonicGeometry, make_beam_map) only the beam",
             )
             _warn(warning_str, MapCoverageWarning)
 
@@ -391,7 +495,7 @@ class HealpixGeometry:
 
 
         :param  map_values:     the map's values, shape (nr_pixels,), or a partial map's PixelSums, updated in place
-        :type   map_values:     numpy.ndarray or PixelSums
+        :type   map_values:     numpy.ndarray
         :param  coordinates:    positions of the particles relative to the observer, shape (N, 3)
         :type   coordinates:    unyt.array.unyt_array or numpy.ndarray
         :param  values:         particle values to add to the map, shape (N,)
@@ -448,13 +552,10 @@ class HealpixGeometry:
         """
         if hasattr(coords, "units"):
             coords = np.asarray(coords.to_value("Mpc"), dtype=float)
-        norm = np.sqrt(np.sum(coords**2, axis=1))[:, None]
-        with np.errstate(invalid="ignore"):
-            vectors = coords / norm
-        return np.where(norm > 0, vectors, np.array([0.0, 0.0, 1.0]))  # a particle at the observer: any direction
+        return _unit_vectors(coords)
 
 
-class BeamGridGeometry:
+class GnomonicGeometry:
     """
     The pixels of a gnomonic map of a beam: a regular grid in the angles x and y from the beam's axis.
 
@@ -472,16 +573,16 @@ class BeamGridGeometry:
     ):
         """
         :param  beam_vector:            the beam's axis, the direction of the line of sight
-        :type   beam_vector:            array-like, shape (3,)
+        :type   beam_vector:            numpy.ndarray, tuple or list
         :param  half_width_deg:         half the width [deg] of the map along u and v (transverse axes), one value for
                                         both or two
-        :type   half_width_deg:         float or sequence of two floats
+        :type   half_width_deg:         float or sequence of float
         :param  pixel_size_deg:         width [deg] of the pixels along u and v
         :type   pixel_size_deg:         float
         :param  side_axes:              the transverse axes (u, v) to the direction of the beam, perpendicular to each
                                         other. If None, the transervse axes of SnapshotSquareBeam or SnapshotBeam are
                                         used.
-        :type   side_axes:              tuple of two array-like
+        :type   side_axes:              tuple
         :param  ang_radius_deg:         radius [deg] of a circular beam, for in_beam (not with ang_side_length_deg)
         :type   ang_radius_deg:         float
         :param  ang_side_length_deg:    side [deg] of a square beam along u and v, for in_beam (not with ang_radius_deg)
@@ -525,13 +626,7 @@ class BeamGridGeometry:
         self._set_window((-0.5 * shape[0], -0.5 * shape[1]), shape)
 
         # the beam's shape, for in_beam: a circle, a square, or not given (the whole grid)
-        if ang_radius_deg is not None and ang_side_length_deg is not None:
-            raise TypeError("give ang_radius_deg for a circular beam or ang_side_length_deg for a square one, not both")
-        for name, value in (("ang_radius_deg", ang_radius_deg), ("ang_side_length_deg", ang_side_length_deg)):
-            if value is not None and not value > 0:
-                raise ValueError(f"{name} must be positive, not {value}")
-        self.ang_radius_deg = None if ang_radius_deg is None else float(ang_radius_deg)
-        self.ang_side_length_deg = None if ang_side_length_deg is None else float(ang_side_length_deg)
+        self.ang_radius_deg, self.ang_side_length_deg = _beam_shape(ang_radius_deg, ang_side_length_deg)
 
         # the use the vector and axes of beam of the lightcone filling the map as the grids beam axis and side axes
         self.beam_axis = self.grid_axis
@@ -542,9 +637,9 @@ class BeamGridGeometry:
         Set the window of the lattice the grid covers with the first pixel along each axis and the number of pixels.
 
         :param  first_pixel:    lattice index of the first pixel along x and y (whole, or whole and a half)
-        :type   first_pixel:    tuple of two floats
+        :type   first_pixel:    tuple of float
         :param  shape:          number of pixels along x and y
-        :type   shape:          tuple of two ints
+        :type   shape:          tuple
         """
         first_pixel = tuple(float(f) for f in first_pixel)
         shape = tuple(int(n) for n in shape)  # make sure its a reaadable tuple
@@ -563,11 +658,11 @@ class BeamGridGeometry:
         self.x_edges = (first_pixel[0] + np.arange(shape[0] + 1)) * self.pixel_size
         self.y_edges = (first_pixel[1] + np.arange(shape[1] + 1)) * self.pixel_size
         if max(abs(self.x_edges).max(), abs(self.y_edges).max()) >= 0.5 * np.pi:
-            raise ValueError("the map must be within 90 deg of the beam's axis")
+            raise ValueError("the map must be within 90 deg of the grid's axis")
 
     @property
     def half_width_deg(self):
-        """The largest angles [deg] of the grid from the beam's axis along x and y."""
+        """The largest angles [deg] of the grid from it's axis along x and y."""
         return tuple(max(abs(f), abs(f + n)) * self.pixel_size_deg for f, n in zip(self.first_pixel, self.shape))
 
     def window(self, first_pixel, shape):
@@ -576,9 +671,9 @@ class BeamGridGeometry:
         or a larger grid around it.
 
         :param  first_pixel:    lattice index of the window's first pixel along x and y
-        :type   first_pixel:    tuple of two floats
+        :type   first_pixel:    tuple of float
         :param  shape:          number of pixels along x and y
-        :type   shape:          tuple of two ints
+        :type   shape:          tuple
         """
         window = copy.copy(self)
         window._set_window(first_pixel, shape)
@@ -594,10 +689,10 @@ class BeamGridGeometry:
         Returns True if the other grid is a window of the same lattice (same axes and pixels, lined up).
 
         :param  other:  the other grid
-        :type   other:  BeamGridGeometry
+        :type   other:  GnomonicGeometry
         """
         return (
-            isinstance(other, BeamGridGeometry)
+            isinstance(other, GnomonicGeometry)
             and np.isclose(other.pixel_size_deg, self.pixel_size_deg, rtol=1e-12)
             and np.allclose(other.grid_axis, self.grid_axis, atol=1e-12)
             and all(np.allclose(a, b, atol=1e-12) for a, b in zip(other.grid_side_axes, self.grid_side_axes))
@@ -612,7 +707,7 @@ class BeamGridGeometry:
         pixels.
 
         :param  other:  the grid containing this one
-        :type   other:  BeamGridGeometry
+        :type   other:  GnomonicGeometry
         """
         if not self.same_lattice(other):
             raise ValueError(f"{self!r} is not a window of the same lattice as {other!r}")
@@ -631,7 +726,7 @@ class BeamGridGeometry:
         :param  max_npix:   the most pixels along each side of a region. If None (and no nr_regions), MAX_SIDE_NPIX
         :type   max_npix:   int
         :param  nr_regions: number of regions along x and y, in place of max_npix
-        :type   nr_regions: tuple of two ints
+        :type   nr_regions: tuple
         """
         if max_npix is not None and nr_regions is not None:
             raise TypeError("give max_npix or nr_regions, not both")
@@ -666,7 +761,7 @@ class BeamGridGeometry:
         The grid then accepts that beam's particles (check_lightcone), and its in_beam is that beam's shape.
 
         :param  beam_vector:            the beam's axis
-        :type   beam_vector:            array-like, shape (3,)
+        :type   beam_vector:            numpy.ndarray, shape (3,)
         :param  ang_radius_deg:         radius [deg] of a circular beam
         :type   ang_radius_deg:         float
         :param  ang_side_length_deg:    side [deg] of a square beam
@@ -676,18 +771,15 @@ class BeamGridGeometry:
         """
         from .snapshot_lightcone import SnapshotSquareBeam
 
-        if ang_radius_deg is not None and ang_side_length_deg is not None:
-            raise TypeError("give ang_radius_deg for a circular beam or ang_side_length_deg for a square one, not both")
-
+        shape = _beam_shape(ang_radius_deg, ang_side_length_deg)
         beam = np.asarray(beam_vector, dtype=float).reshape(3)
         beam = beam / np.linalg.norm(beam)
 
         grid = copy.copy(self)
         grid.beam_axis = beam
         grid.beam_side_axes = SnapshotSquareBeam.side_axes_of(beam, square_rotation_deg)
-        grid.ang_radius_deg = None if ang_radius_deg is None else float(ang_radius_deg)
-        grid.ang_side_length_deg = None if ang_side_length_deg is None else float(ang_side_length_deg)
 
+        grid.ang_radius_deg, grid.ang_side_length_deg = shape
         return grid
 
     @property
@@ -703,7 +795,7 @@ class BeamGridGeometry:
         """
         Returns a grid just covering a beam lightcone's beam, plus padding_deg on each side.
 
-        The grid is covers the beam's cross-section (a square beam's square, or the square around a circular beam) plus
+        The grid covers the beam's cross-section (a square beam's square, or the square around a circular beam) plus
         the extra area given by padding_deg on each side.
 
         :param  metadata:       the lightcone's metadata (e.g. the .metadata of the particles placed)
@@ -717,7 +809,10 @@ class BeamGridGeometry:
 
         beam_lightcone_types = ("SnapshotBeam", "SnapshotSquareBeam")
         if metadata.get("lightcone_type") not in beam_lightcone_types or metadata.get("beam_vector") is None:
-            raise ValueError(f"a map of a beam needs a beam lightcone's metadata, not {metadata.get('lightcone_type')}")
+            raise ValueError(
+                f"a grid from a lightcone's metadata needs a beam lightcone's, not {metadata.get('lightcone_type')}'s: "
+                "give the axis and width of a grid of part of an all-sky lightcone, GnomonicGeometry(axis, ...)"
+            )
 
         side = metadata.get("ang_side_length_deg")
         rotation = metadata.get("square_rotation_deg") or 0.0
@@ -730,7 +825,7 @@ class BeamGridGeometry:
     def __repr__(self):  # noqa: D105
         centred = self.first_pixel == (-0.5 * self.shape[0], -0.5 * self.shape[1])
         return (
-            f"beam grid {self.shape[0]} x {self.shape[1]} of {self.pixel_size_deg:g} deg pixels along "
+            f"gnomonic map {self.shape[0]} x {self.shape[1]} of {self.pixel_size_deg:g} deg pixels along "
             f"{tuple(round(float(x), 4) for x in self.grid_axis)}"
             + ("" if centred else f" from pixel {tuple(self.first_pixel)}")
             + (
@@ -800,17 +895,8 @@ class BeamGridGeometry:
             u, v = self.grid_side_axes
             centres = np.tan(xc)[..., None] * u + np.tan(yc)[..., None] * v + self.grid_axis
             centres /= np.linalg.norm(centres, axis=-1)[..., None]
-
             along = centres @ self.beam_axis
-            if self.ang_side_length_deg is not None:
-                half = 0.5 * np.deg2rad(self.ang_side_length_deg)
-                beam_u, beam_v = self.beam_side_axes
-                x, y = np.arctan2(centres @ beam_u, along), np.arctan2(centres @ beam_v, along)
-                return (along > 0) & (np.abs(x) <= half) & (np.abs(y) <= half)
-
-            chord = np.linalg.norm(centres - self.beam_axis, axis=-1)
-
-            return 2.0 * np.arcsin(np.minimum(0.5 * chord, 1.0)) <= np.deg2rad(self.ang_radius_deg)
+            return _in_beam(centres, self.beam_axis, self.beam_side_axes, self.ang_radius_deg, self.ang_side_length_deg)
 
         # square beam
         if self.ang_side_length_deg is not None:
@@ -843,12 +929,8 @@ class BeamGridGeometry:
         """
         if hasattr(coordinates, "units"):
             coordinates = np.asarray(coordinates.to_value(unyt.Mpc))
-        frame = coordinates @ np.column_stack([self.grid_side_axes[0], self.grid_side_axes[1], self.grid_axis])
-        norm = np.sqrt(np.sum(frame**2, axis=1))[:, None]
-        with np.errstate(invalid="ignore"):
-            frame = frame / norm
-
-        return np.where(norm > 0, frame, np.array([0.0, 0.0, 1.0]))
+        rotation = np.column_stack([self.grid_side_axes[0], self.grid_side_axes[1], self.grid_axis])
+        return _unit_vectors(coordinates @ rotation)  # a particle at the observer: along the axis
 
     def reaching(self, coordinates, search_radius):
         """
@@ -881,7 +963,7 @@ class BeamGridGeometry:
     def attributes(self):
         """Returns the map's geometry as attributes."""
         return {
-            "geometry": "beam grid",
+            "geometry": "gnomonic",
             # the lattice's axis and side axes (not beam_vector: that is the lightcone's, in its metadata)
             "grid_axis": self.grid_axis,
             "grid_side_axes": np.array(self.grid_side_axes),
@@ -896,18 +978,16 @@ class BeamGridGeometry:
 
     def check_lightcone(self, metadata):
         """
-        Refuse particles of a lightcone that isn't the beam the grid is filled from.
+        Refuse particles of a beam lightcone other than the beam the grid is filled from (all-sky lightcones are
+        accepted).
 
         :param  metadata:   the lightcone's metadata
         :type   metadata:   dict
         """
         beam_lightcone_types = ("SnapshotBeam", "SnapshotSquareBeam")
         lightcone_type = metadata.get("lightcone_type")
-        if lightcone_type is not None and lightcone_type not in beam_lightcone_types:
-            raise ValueError(
-                f"a map from a beam is made of a beam lightcone ({', '.join(beam_lightcone_types)}), not a "
-                f"{lightcone_type}, make a HEALPix map instead"
-            )
+        if lightcone_type is not None and lightcone_type not in beam_lightcone_types + ("SnapshotAllSky",):
+            raise ValueError(f"a gnomonic map is made of an all-sky or beam lightcone, not of a {lightcone_type}")
         beam = metadata.get("beam_vector")
         if beam is not None:
             beam = np.asarray(beam, dtype=float) / np.linalg.norm(beam)
@@ -951,7 +1031,7 @@ class BeamGridGeometry:
 
         else:
             if projected is None:
-                raise TypeError("the beam grid needs the projected kernel to smooth the particles")
+                raise TypeError("the gnomonic map needs the projected kernel to smooth the particles")
 
             angular_hsml = np.ascontiguousarray(angular_hsml, dtype=float)
             search_radius = projected.gamma * angular_hsml
@@ -1099,7 +1179,7 @@ def _batch_weights(
     :type   keep:           numpy.ndarray
     :param  partial:        sum of the kernel over each task's pixels, set in place
     :type   partial:        numpy.ndarray
-    :param  frame:          directions of the particles in the beam's frame, see BeamGridGeometry.frame
+    :param  frame:          directions of the particles in the beam's frame, see GnomonicGeometry.frame
     :type   frame:          numpy.ndarray
     :param  search_radius:  angular radius [radian] within which each particle updates pixels (gamma times
                             its angular smoothing length)
@@ -1184,7 +1264,7 @@ def _batch_add(
     :type   totals:         numpy.ndarray
     :param  values:         value of each particle
     :type   values:         numpy.ndarray
-    :param  frame:          directions of the particles in the beam's frame, see BeamGridGeometry.frame
+    :param  frame:          directions of the particles in the beam's frame, see GnomonicGeometry.frame
     :type   frame:          numpy.ndarray
     :param  search_radius:  angular radius [radian] within which each particle updates pixels
     :type   search_radius:  numpy.ndarray
@@ -1316,7 +1396,7 @@ def _band_edges(nx, pixel_i, spans, particles, nr_bands):
 
 def _grid_reach(frame, search_radius, x0, y0, step, single_radius, shape):
     """
-    Returns which particles reach a beam grid, each particle's closest pixel centre pixel and the number of pixels it
+    Returns which particles reach a gnomonic map, each particle's closest pixel centre pixel and the number of pixels it
     searches each side of it (0 if all its value goes to its own pixel).
 
     :param  frame:          directions of the particles in the beam's frame (u, v, b), unit vectors, shape (N, 3)
@@ -1332,7 +1412,7 @@ def _grid_reach(frame, search_radius, x0, y0, step, single_radius, shape):
     :param  single_radius:  particles with a smaller search radius add all of their value to their own pixel
     :type   single_radius:  float
     :param  shape:          the grid's number of pixels along x and y
-    :type   shape:          tuple of two ints
+    :type   shape:          tuple
     """
     with np.errstate(invalid="ignore"):
         pixel_i = np.floor((np.arctan2(frame[:, 0], frame[:, 2]) - x0) / step)
@@ -1348,7 +1428,7 @@ def _deposit_grid(
     map_values, frame, values, search_radius, angular_hsml, x0, y0, step, single_radius, table, table_step, totals=None
 ):
     """
-    Add particles to a beam grid map with numba on the threads SWIFTLET may use, otherwise in Python (slowly).
+    Add particles to a gnomonic map map with numba on the threads SWIFTLET may use, otherwise in Python (slowly).
 
     The smoothed particles are added in batches of those whose kernels fit in TILES_SPLIT_GLOBALS[2] values: the kernels
     are found on all the threads, a few columns of a particle on each (_batch_weights), then added to the map, each
@@ -1546,21 +1626,24 @@ def _deposit_smoothed(map_values, geometry, vectors, values, angular_hsml, proje
 class PixelSums:
     """The sorted pixels (ipix) of a partial HEALPix map and their values, which pixels are added to as values are."""
 
-    def __init__(self, ipix, values):
+    def __init__(self, ipix, values, first=0):
         """
         :param  ipix:   HEALPix indices of the map's pixels, sorted without repeats
         :type   ipix:   numpy.ndarray
         :param  values: the map's values
         :type   values: numpy.ndarray
+        :param  first:  the HEALPix index of the pixels added as 0
+        :type   first:  int
         """
         self.ipix = np.asarray(ipix, dtype=np.int64)
         self.values = np.asarray(values, dtype=float)
+        self.first = int(first)
 
     def add(self, pixels, weights):
         """
         Add weights at pixels (repeats allowed), adding the pixels not yet in the map.
 
-        :param  pixels:     HEALPix index of each weight
+        :param  pixels:     pixel of each weight, counted from first
         :type   pixels:     numpy.ndarray
         :param  weights:    the values to add
         :type   weights:    numpy.ndarray
@@ -1568,6 +1651,7 @@ class PixelSums:
         if len(pixels) == 0:
             return
         touched, where = np.unique(pixels, return_inverse=True)
+        touched = touched.astype(np.int64) + self.first
         sums = np.bincount(where.ravel(), weights=weights)
         place = np.searchsorted(self.ipix, touched)
         found = place < len(self.ipix)

@@ -10,6 +10,7 @@ runs with MPI or was started by an MPI launcher (mpiexec, mpirun or srun).
 
 import os
 import sys
+import numpy as np
 
 # no public names: what is here is used by the rest of the package
 __all__ = []
@@ -89,3 +90,66 @@ def world_size():
     """Returns the number of ranks in MPI.COMM_WORLD, 1 for a serial program."""
     world = world_comm()
     return 1 if world is None else world.Get_size()
+
+
+def native_endian(arr):
+    """
+    Convert an array to native byte order.
+
+    :param  arr:    array to convert
+    :type   arr:    numpy.ndarray
+    """
+    return arr.astype(arr.dtype.newbyteorder("="))
+
+
+def exchange_particles(part_dest, arrays, comm):
+    """
+    Send each element of the arrays to its destination rank, as lightcone_io.smoothed_map.exchange_particles does
+    (which can't be imported without MPI).
+
+    Returns a list of the arrays received by this rank.
+
+    :param  part_dest:  destination rank of each element
+    :type   part_dest:  numpy.ndarray
+    :param  arrays:     1D or 2D arrays to exchange between ranks
+    :type   arrays:     list
+    :param  comm:       MPI communicator
+    :type   comm:       mpi4py.MPI.Comm
+    """
+    _, psort = import_virgo_mpi()
+    send_arrays = []
+    order = np.argsort(part_dest)
+    for array in arrays:
+        send_arrays.append(native_endian(array[order, ...]))
+
+    send_count = np.bincount(part_dest, minlength=comm.Get_size())
+    recv_count = np.zeros_like(send_count)
+    comm.Alltoall(send_count, recv_count)
+    send_offset = np.cumsum(send_count) - send_count
+    recv_offset = np.cumsum(recv_count) - recv_count
+    nr_recv_tot = np.sum(recv_count)
+
+    recv_arrays = []
+    for array in send_arrays:
+        shape = list(array.shape)
+        shape[0] = nr_recv_tot
+        recv_arrays.append(np.empty_like(array, shape=shape))
+
+    for sendbuf, recvbuf in zip(send_arrays, recv_arrays):
+        if len(sendbuf.shape) == 1:
+            psort.my_alltoallv(sendbuf, send_count, send_offset, recvbuf, recv_count, recv_offset, comm=comm)
+        elif len(sendbuf.shape) == 2:
+            ndims = sendbuf.shape[1]
+            psort.my_alltoallv(
+                sendbuf.ravel(),
+                ndims * send_count,
+                ndims * send_offset,
+                recvbuf.ravel(),
+                ndims * recv_count,
+                ndims * recv_offset,
+                comm=comm,
+            )
+        else:
+            raise RuntimeError("Can only exchange arrays with 1 or 2 dimensions")
+
+    return recv_arrays

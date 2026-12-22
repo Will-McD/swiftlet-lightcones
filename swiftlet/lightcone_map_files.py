@@ -11,9 +11,9 @@ SWIFT's unit attributes::
 
     <basedir>/<basename>_shells/shell_<n>/<basename>.shell_<n>.<i>.hdf5      i = 0 to nr_files - 1
 
-All-sky HEALPix maps are read by lightcone_io and :func:`~swiftlet.healpix_map_utils.sum_maps` too. Beam grids and
-partial HEALPix maps have no nside so lightcone_io passes over them, instead they are read with
-:func:`read_shell_map`. For example::
+All-sky HEALPix maps are read by lightcone_io and :func:`~swiftlet.healpix_map_utils.sum_maps` too. Gnomonic maps
+and partial HEALPix maps have no nside, so lightcone_io passes over them: read them with :func:`read_shell_map`.
+For example::
 
     write_shell({"GasMass": gas_map, "StarMass": star_map}, "maps", "lightcone0", shell_nr=0, nr_files=4)
     gas = read_shell_map("maps", "lightcone0", 0, "GasMass")
@@ -31,7 +31,6 @@ Maps that are too large to hold in memory whole or require more particles than c
 written directly from the SnapshotLightcone one snapshotfile file at a time. ``write_shell_from_pieces`` fills and
 writes maps from a lightcone particles as they are read from the snapshot files piece-by-piece
 (by SnapshotLightcone.iter_file_pieces) so neither the particles nor maps are read in whole.
-
 """
 
 import copy
@@ -45,18 +44,23 @@ from .lightcone_maps import (
     MAX_PIXEL_AREA_VARIATION,
     HealpixGeometry,
     SnapshotLightconeMap,
-    _comparable,
-    _pixel_area_range,
+    _check_beams_joinable,
+    _merge_added,
     _simulation_of,
     _region_slices,
-    _text,
     _warn,
     add_pieces,
     geometry_from_attributes,
     list_maps,
+    _bounding_geometry,
+    _raise_on_every_rank,
+    _routing_geometry,
+    _shared_kernel,
+    make_rank_maps,
 )
 
-from .map_geometry import HealpixGeometry, _warn, geometry_from_attributes, MapDistortionWarning
+from .map_geometry import HealpixGeometry, _text, geometry_from_attributes, MapDistortionWarning, _warn_distortion
+
 
 __all__ = [
     "write_shell",
@@ -109,14 +113,14 @@ def shell_file_regions(geometry, nr_files=None):
     A HEALPix map's files hold equal ranges of its pixels (the last fewer), as lightcone_io reads them: file k pixels
     k n to (k + 1) n - 1, where n is the number of pixels of the first file.
 
-    A beam grid's files hold its regions (or sub sections; see BeamGridGeometry.tiles): nr_files along x and y, or along
-    x if one number.
+    A gnomonic map's files hold its regions (or sub sections; see GnomonicGeometry.tiles): nr_files along x and y, or
+    along x if one number.
 
     :param  geometry:   the whole map's pixels
-    :type   geometry:   HealpixGeometry or BeamGridGeometry
-    :param  nr_files:   number of files, of a beam grid along x and y (or x). If None, one for HEALPix, the fewest
-                        regions of at most MAX_SIDE_NPIX pixels a side for a beam grid
-    :type   nr_files:   int or tuple of two ints
+    :type   geometry:   HealpixGeometry or GnomonicGeometry
+    :param  nr_files:   number of files, of a gnomonic map along x and y (or x). If None, one for HEALPix, the fewest
+                        regions of at most MAX_SIDE_NPIX pixels a side for a gnomonic map
+    :type   nr_files:   int or tuple
     """
     if not isinstance(geometry, HealpixGeometry):
         if nr_files is None:
@@ -131,17 +135,41 @@ def shell_file_regions(geometry, nr_files=None):
             HealpixGeometry(geometry.nside, geometry.nest, ipix=part)
             for part in np.array_split(geometry.ipix, nr_files)
         ]
-    if isinstance(geometry, HealpixGeometry):
-        first, end = geometry.pixel_range
-        per_file = -(-(end - first) // nr_files)
-        if (nr_files - 1) * per_file >= end - first:
-            raise ValueError(
-                f"{nr_files} files of {per_file} pixels leave some of the {end - first} pixels' files empty"
-            )
-        return [
-            HealpixGeometry(geometry.nside, geometry.nest, (first + k * per_file, min(first + (k + 1) * per_file, end)))
-            for k in range(nr_files)
-        ]
+    first, end = geometry.pixel_range
+    per_file = -(-(end - first) // nr_files)
+    if (nr_files - 1) * per_file >= end - first:
+        raise ValueError(f"{nr_files} files of {per_file} pixels leave some of the {end - first} pixels' files empty")
+    return [
+        HealpixGeometry(geometry.nside, geometry.nest, (first + k * per_file, min(first + (k + 1) * per_file, end)))
+        for k in range(nr_files)
+    ]
+
+
+def _file_regions(dataset, whole):
+    """
+    Returns the regions of a map in the files of its shell, from its dataset's file_layout attribute.
+
+    :param  dataset:    the map's dataset in one file of the shell
+    :type   dataset:    h5py.Dataset
+    :param  whole:      the whole map's pixels
+    :type   whole:      HealpixGeometry or GnomonicGeometry
+    """
+    layout = tuple(int(n) for n in np.ravel(dataset.attrs["file_layout"]))
+    return shell_file_regions(whole, layout if len(layout) == 2 else layout[0])
+
+
+def _copy_shell_groups(infile, outfile):
+    """
+    Copy a shell file's Units, InternalCodeUnits and Shell groups to another file.
+
+    :param  infile:     the shell file
+    :type   infile:     h5py.File
+    :param  outfile:    the other file
+    :type   outfile:    h5py.File
+    """
+    for group in ("Units", "InternalCodeUnits", "Shell"):
+        if group in infile:
+            infile.copy(group, outfile)
 
 
 def _unit_attributes(units):
@@ -152,7 +180,7 @@ def _unit_attributes(units):
     units attribute.
 
     :param  units:  the map's units
-    :type   units:  str or unyt.Unit
+    :type   units:  str or unyt.unit_object.Unit
     """
     units = unyt.Unit(units)
     cgs_factor = float(units.get_conversion_factor(units.get_cgs_equivalent())[0])
@@ -251,13 +279,13 @@ def write_shell_file(
     :param  file_nr:        number of the file (the number given to the region of the map it holds)
     :type   file_nr:        int
     :param  nr_files:       number total number of files that the maps for a given lightcone's shell are split over
-    :type   nr_files:       int or tuple of two ints
+    :type   nr_files:       int or tuple
     :param  name:           name of the map, e.g. "GasMass"
     :type   name:           str
     :param  map_geometry:   the geometry of the whole map's pixels, of which this map is a smaller region, is indicated
                             by file_nr. If None, the geometry is for this map, meaning this map is the whole map
                             (i.e. the map was written whole, nr_files must be 1)
-    :type   map_geometry:   HealpixGeometry or BeamGridGeometry
+    :type   map_geometry:   HealpixGeometry or GnomonicGeometry
     :param  comoving_radii: inner and outer comoving radius [Mpc] of lightcone shown in this map. If
                             None, from the redshift range of the particles added and the simulation's cosmology
     :type   comoving_radii: sequence of two floats
@@ -269,10 +297,14 @@ def write_shell_file(
     import h5py
 
     whole = lightcone_map.geometry if map_geometry is None else map_geometry
-    expected = shell_file_regions(whole, nr_files)
+
+    if lightcone_map.ipix is not None:  # a partial map: any of its pixels in each file, in order (e.g. a rank's)
+        expected = [lightcone_map.geometry] * (1 if nr_files is None else int(nr_files))
+    else:
+        expected = shell_file_regions(whole, nr_files)
 
     # the files along each side, as written in the attributes: (number,) for a HEALPix map, (along x, along y) for a
-    # beam grid
+    # gnomonic map
     if isinstance(whole, HealpixGeometry):
         layout = (len(expected),)
     else:
@@ -281,7 +313,7 @@ def write_shell_file(
     if not 0 <= int(file_nr) < len(expected):
         raise ValueError(f"file_nr must be between 0 and {len(expected) - 1}, not {file_nr}")
 
-    if lightcone_map.geometry != expected[int(file_nr)]:
+    if lightcone_map.ipix is None and lightcone_map.geometry != expected[int(file_nr)]:
         raise ValueError(
             f"file {file_nr} of {nr_files} holds the region {expected[int(file_nr)]!r} of the map (see "
             f"shell_file_regions), not {lightcone_map.geometry!r}"
@@ -302,7 +334,10 @@ def write_shell_file(
         dataset = lightcone_map._write_values(outfile, name, compression)  # a partial map's group
         for attr, value in _unit_attributes(lightcone_map.units or "dimensionless").items():
             dataset.attrs[attr] = value
-        dataset.attrs["number_of_pixels"] = [int(whole.nr_pixels)]
+        # the whole map's pixels (a partial map's: this file's)
+        dataset.attrs["number_of_pixels"] = [
+            int((lightcone_map.geometry if lightcone_map.ipix is not None else whole).nr_pixels)
+        ]
         dataset.attrs["file_layout"] = np.array(layout)  # the files along each side (see shell_file_regions)
 
         if isinstance(whole, HealpixGeometry):
@@ -332,6 +367,7 @@ def write_shell_from_pieces(
     compression="gzip",
     chunk_size=None,
     make_all_sky=True,
+    comm=None,
 ):
     """
     Fill the maps of one shell from its particles, given piece by piece, and write them to the shell's files.
@@ -345,7 +381,7 @@ def write_shell_from_pieces(
             return shell_pieces(beam, (0.1, 0.2), "PartType0", properties, max_particles_per_read=10**7)
 
         # a 10 deg beam in pixels of 0.0005 deg: 20000 pixels a side, in four files of 10000
-        geometry = BeamGridGeometry.from_metadata(beam.lightcone_metadata(), 0.0005)
+        geometry = GnomonicGeometry.from_metadata(beam.lightcone_metadata(), 0.0005)
         functions = {"GasMass": gas_mass}
         nr = write_shell_from_pieces(
             pieces, geometry, "PartType0", functions, "maps", "lc0", 3, nr_files=(2, 2), files_per_pass=2
@@ -354,7 +390,7 @@ def write_shell_from_pieces(
     :param  make_pieces:        function returning the pieces of the shell, called once per pass
     :type   make_pieces:        callable
     :param  geometry:           the whole maps' pixels, the same for every map
-    :type   geometry:           HealpixGeometry or BeamGridGeometry
+    :type   geometry:           HealpixGeometry or GnomonicGeometry
     :param  ptype:              the particle type
     :type   ptype:              str
     :param  value_functions:    function giving the value each particle adds to each map, {name: function}, see
@@ -367,16 +403,16 @@ def write_shell_from_pieces(
     :param  shell_nr:           number of the shell
     :type   shell_nr:           int
     :param  nr_files:           number of files to split the maps between.
-    :type   nr_files:           int or tuple of two ints
+    :type   nr_files:           int or tuple
     :param  files_per_pass:     the number of files whose sub-regions are filled together. If None, all of them are
                                 written at once, in one pass
     :type   files_per_pass:     int
     :param  kernel:             the SPH kernel (see SnapshotLightconeMap), if None, use the simulation suites.
     :type   kernel:             str or SPHKernel or swiftlet.sph_kernels.ProjectedKernel
     :param  simulation:         the Simulation
-    :type   simulation:         swiftlet.Simulation
+    :type   simulation:         swiftlet.simulation_suites.Simulation
     :param  units:              units of the maps
-    :type   units:              str or unyt.Unit
+    :type   units:              str or unyt.unit_object.Unit
     :param  smooth:             If True, smooth the particles with the SPH kernel
     :type   smooth:             bool
     :param  comoving_radii:     inner and outer comoving radius [Mpc] of the lightcone included in the map
@@ -389,12 +425,26 @@ def write_shell_from_pieces(
     :type   chunk_size:         int
     :param  make_all_sky:       If False, partial HEALPix maps of geometry's nside and ordering
     :type   make_all_sky:       bool
+    :param  comm:               MPI communicator, called by every rank. If None, serial
+    :type   comm:               mpi4py.MPI.Comm
     """
-    from .sph_kernels import ProjectedKernel, SPHKernel, get_kernel
+    kernel = _shared_kernel(kernel)
 
-    if isinstance(kernel, (str, SPHKernel)):
-        kernel = ProjectedKernel(get_kernel(kernel))  # tabulated once, shared by every region and map
-
+    if comm is not None:
+        return _write_shell_from_pieces_on_ranks(
+            make_pieces,
+            geometry,
+            ptype,
+            value_functions,
+            (basedir, basename, shell_nr),
+            nr_files,
+            files_per_pass,
+            dict(kernel=kernel, simulation=simulation, units=units),
+            dict(smooth=smooth, chunk_size=chunk_size),
+            dict(comoving_radii=comoving_radii, overwrite=overwrite, compression=compression),
+            make_all_sky,
+            comm,
+        )
     if not make_all_sky or getattr(geometry, "is_partial", False):
         if files_per_pass is not None:
             raise TypeError("partial maps are filled whole, in one pass: give no files_per_pass")
@@ -415,7 +465,7 @@ def write_shell_from_pieces(
         raise ValueError(f"files_per_pass must be at least 1, not {files_per_pass}")
 
     nr_added = 0
-    for start in range(0, len(regions), files_per_pass):
+    for start in range(0, len(regions), files_per_pass):  # each pass reads every particle of the shell
         file_nrs = range(start, min(start + files_per_pass, len(regions)))
         maps = {
             name: [
@@ -443,6 +493,82 @@ def write_shell_from_pieces(
                     compression=compression,
                 )
 
+    return nr_added
+
+
+def _write_shell_from_pieces_on_ranks(
+    make_pieces,
+    geometry,
+    ptype,
+    value_functions,
+    shell,
+    nr_files,
+    files_per_pass,
+    map_settings,
+    fill_settings,
+    write_settings,
+    make_all_sky,
+    comm,
+):
+    """
+    write_shell_from_pieces on MPI ranks, and return the number of particles added on every rank.
+
+    :param  make_pieces:        function returning this rank's pieces, called once per pass
+    :type   make_pieces:        callable
+    :param  geometry:           the whole maps' pixels
+    :type   geometry:           HealpixGeometry or GnomonicGeometry
+    :param  ptype:              the particle type
+    :type   ptype:              str
+    :param  value_functions:    the value function of each map, {name: function}
+    :type   value_functions:    dict
+    :param  shell:              (basedir, basename, shell_nr)
+    :type   shell:              tuple
+    :param  nr_files:           number of files, a multiple of the number of ranks. If None, the number of ranks
+    :type   nr_files:           int or tuple of two ints
+    :param  files_per_pass:     must be None
+    :type   files_per_pass:     int
+    :param  map_settings:       kernel, simulation and units of the maps
+    :type   map_settings:       dict
+    :param  fill_settings:      smooth and chunk_size
+    :type   fill_settings:      dict
+    :param  write_settings:     comoving_radii, overwrite and compression
+    :type   write_settings:     dict
+    :param  make_all_sky:       If False, partial HEALPix maps
+    :type   make_all_sky:       bool
+    :param  comm:               MPI communicator
+    :type   comm:               mpi4py.MPI.Comm
+    """
+    size, rank = comm.Get_size(), comm.Get_rank()
+    if files_per_pass is not None:
+        raise TypeError("on MPI ranks each rank fills one file per pass: give no files_per_pass")
+
+    if not make_all_sky or getattr(geometry, "is_partial", False):
+        if nr_files is not None and int(np.prod(nr_files)) != size:
+            raise ValueError(f"partial maps are written one file per rank: {size} files, not {nr_files}")
+        maps = make_rank_maps(geometry, list(value_functions), comm, make_all_sky=False, **map_settings)
+        nr_added = add_pieces(maps, make_pieces(), ptype, value_functions, comm=comm, **fill_settings)
+        write_shell(maps, *shell, comm=comm, **write_settings)
+        return nr_added
+
+    if nr_files is None:
+        nr_files = size if isinstance(geometry, HealpixGeometry) else (size, 1)
+
+    regions = shell_file_regions(geometry, nr_files)
+    if len(regions) % size:
+        raise ValueError(f"on MPI ranks nr_files must be a multiple of the {size} ranks, not {nr_files}")
+
+    nr_added = 0
+    for start in range(0, len(regions), size):
+        file_nr = start + rank
+        maps = {name: SnapshotLightconeMap(geometry=regions[file_nr], **map_settings) for name in value_functions}
+        nr_added = add_pieces(maps, make_pieces(), ptype, value_functions, comm=comm, **fill_settings)
+        for name in sorted(maps):
+            error = None
+            try:
+                write_shell_file(maps[name], *shell, file_nr, nr_files, name, map_geometry=geometry, **write_settings)
+            except Exception as raised:  # raised on every rank
+                error = raised
+            _raise_on_every_rank(comm, error)
     return nr_added
 
 
@@ -474,7 +600,15 @@ def _comoving_radii(lightcone_map, z_range):
 
 
 def write_shell(
-    maps, basedir, basename, shell_nr, nr_files=None, comoving_radii=None, overwrite=False, compression="gzip"
+    maps,
+    basedir,
+    basename,
+    shell_nr,
+    nr_files=None,
+    comoving_radii=None,
+    overwrite=False,
+    compression="gzip",
+    comm=None,
 ):
     """
     Write the maps of a lightcone redshift shell to its files, with each file holding its part of every map.
@@ -493,7 +627,7 @@ def write_shell(
     :param  shell_nr:       number of the shell
     :type   shell_nr:       int
     :param  nr_files:       number of files to split each map between (see shell_file_regions)
-    :type   nr_files:       int or tuple of two ints
+    :type   nr_files:       int or tuple
     :param  comoving_radii: inner and outer comoving radius [Mpc] of the lightcone included in the map. If None, it is
                             taken from the maps.
     :type   comoving_radii: sequence of two floats
@@ -501,8 +635,42 @@ def write_shell(
     :type   overwrite:      bool
     :param  compression:    HDF5 compression of the datasets (e.g. "gzip"), or None
     :type   compression:    str
+    :param  comm:           MPI communicator. Each rank writes its own part of each map (see make_rank_maps) as its
+                            file, with no nr_files. If None, serial
+    :type   comm:           mpi4py.MPI.Comm
     """
-    for name, lightcone_map in maps.items():
+    if comm is not None:  # make maps split over multiple MPI ranks
+        if nr_files is not None:
+            raise TypeError("on MPI ranks each rank writes its own part as one file: give no nr_files")
+        for name in sorted(maps):
+            lightcone_map, error = maps[name], None
+            # the whole map's pixels, from every rank's part (a partial map's parts are its files' pixels)
+            parts = comm.allgather(_routing_geometry(lightcone_map.geometry))
+            try:
+                if lightcone_map.ipix is not None:
+                    whole, nr_rank_files = None, comm.Get_size()
+                elif isinstance(parts[0], HealpixGeometry):
+                    whole, nr_rank_files = HealpixGeometry(parts[0].nside, parts[0].nest), comm.Get_size()
+                else:
+                    whole, nr_rank_files = _bounding_geometry(parts), (comm.Get_size(), 1)
+                write_shell_file(
+                    lightcone_map,
+                    basedir,
+                    basename,
+                    shell_nr,
+                    comm.Get_rank(),
+                    nr_rank_files,
+                    name,
+                    map_geometry=whole,
+                    comoving_radii=comoving_radii,
+                    overwrite=overwrite,
+                    compression=compression,
+                )
+            except Exception as raised:  # raised on every rank
+                error = raised
+            _raise_on_every_rank(comm, error)
+        return
+    for name, lightcone_map in maps.items():  # make maps in serial
         for file_nr, region in enumerate(shell_file_regions(lightcone_map.geometry, nr_files)):
             write_shell_file(
                 lightcone_map.part(region),
@@ -539,9 +707,9 @@ def _overlap(region, window):
     Returns the indices of the overlap of a region and a window of the same lattice in each, or None.
 
     :param  region:   a sub-region of a map
-    :type   region:   HealpixGeometry or BeamGridGeometry
+    :type   region:   HealpixGeometry or GnomonicGeometry
     :param  window: another part of the map
-    :type   window: HealpixGeometry or BeamGridGeometry
+    :type   window: HealpixGeometry or GnomonicGeometry
     """
     if isinstance(region, HealpixGeometry):
         lo, hi = max(region.pixel_range[0], window.pixel_range[0]), min(region.pixel_range[1], window.pixel_range[1])
@@ -574,11 +742,11 @@ def read_shell_map(basedir, basename, shell_nr, name, window=None, simulation=No
     :type   shell_nr:   int
     :param  name:       name of the map, e.g. "GasMass"
     :type   name:       str
-    :param  window:     a window of a beam grid's lattice, or a range of an all-sky HEALPix map's pixels. If None, the
-                        whole map (a partial map is always read whole)
-    :type   window:     BeamGridGeometry or HealpixGeometry
+    :param  window:     a window of a gnomonic map's lattice, or a range of an all-sky HEALPix map's pixels. If None,
+                        the whole map (a partial map is always read whole)
+    :type   window:     GnomonicGeometry or HealpixGeometry
     :param  simulation: the Simulation, to read its SPH kernel from if the map doesn't store it as an attribute
-    :type   simulation: swiftlet.Simulation
+    :type   simulation: swiftlet.simulation_suites.Simulation
     """
     import h5py
 
@@ -624,7 +792,7 @@ def _read_partial_shell_map(basedir, basename, shell_nr, name, nr_files, simulat
     :param  nr_files:   number of files of the shell
     :type   nr_files:   int
     :param  simulation: the simulation, to read its SPH kernel from if the map has none yet
-    :type   simulation: swiftlet.Simulation
+    :type   simulation: swiftlet.simulation_suites.Simulation
     """
     import h5py
 
@@ -708,9 +876,8 @@ def write_virtual_shell_file(basedir, basename, shell_nr, names=None):
     virtual = VIRTUAL_SHELL_FILE_FORMAT.format(basedir=basedir, basename=basename, shell_nr=int(shell_nr))
     with h5py.File(first_file, "r") as infile, h5py.File(virtual, "w") as outfile:
         nr_files = int(np.ravel(infile["Shell"].attrs["nr_files_per_shell"])[0])
-        for group in ("Units", "InternalCodeUnits", "Shell"):
-            if group in infile:
-                infile.copy(group, outfile)
+
+        _copy_shell_groups(infile, outfile)
         outfile["Shell"].attrs["nr_files_per_shell"] = [1]  # one file holding all of the shell
         outfile["Shell"].attrs["virtual_file_of"] = [nr_files]
 
@@ -724,12 +891,12 @@ def write_virtual_shell_file(basedir, basename, shell_nr, names=None):
                     [shell_file_name(basedir, basename, shell_nr, file_nr) for file_nr in range(nr_files)],
                 )
                 continue
-            whole, _ = _whole_geometry(first)
-            file_layout = tuple(int(n) for n in np.ravel(first.attrs["file_layout"]))
-            regions = shell_file_regions(whole, file_layout if len(file_layout) == 2 else file_layout[0])
 
+            whole, _ = _whole_geometry(first)
+            regions = _file_regions(first, whole)
             if len(regions) != nr_files:
                 raise ValueError(f"the map {name} is split between {len(regions)} files, not the shell's {nr_files}")
+
             layout = h5py.VirtualLayout(shape=whole.shape, dtype=first.dtype)
 
             for file_nr, region in enumerate(regions):
@@ -773,8 +940,7 @@ def _shell_regions(basedir, basename, shell_nr, name):
         if isinstance(dataset, h5py.Group):
             raise TypeError(f"the map {name} is a partial HEALPix map, put together by its pixels (see add_map)")
         whole, _ = _whole_geometry(dataset)
-        layout = tuple(int(n) for n in np.ravel(dataset.attrs["file_layout"]))
-        regions = shell_file_regions(whole, layout if len(layout) == 2 else layout[0])
+        regions = _file_regions(dataset, whole)
         attrs = dict(dataset.attrs)
         metadata = read_lightcone_metadata(dataset) or {}
         dtype = dataset.dtype
@@ -793,7 +959,7 @@ def write_joined_file(shells, filename, names=None):
     Returns the joined file's path.
 
     :param  shells:     the shells holding the maps, each (basedir, basename, shell_nr)
-    :type   shells:     list of tuples
+    :type   shells:     list of tuple
     :param  filename:   path of the joined (virtual) file
     :type   filename:   str
     :param  names:      names of the maps to join. If None, every map of the first shell's first file
@@ -814,9 +980,7 @@ def write_joined_file(shells, filename, names=None):
 
     with h5py.File(filename, "w") as outfile:
         with h5py.File(shell_file_name(*shells[0], 0), "r") as infile:
-            for group in ("Units", "InternalCodeUnits", "Shell"):
-                if group in infile:
-                    infile.copy(group, outfile)
+            _copy_shell_groups(infile, outfile)
         outfile["Shell"].attrs["nr_files_per_shell"] = [1]
         outfile["Shell"].attrs["joined_shells"] = np.array(
             [f"{b}/{n}_shells/shell_{s}" for b, n, s in shells], dtype=object
@@ -827,44 +991,23 @@ def write_joined_file(shells, filename, names=None):
             first_whole, _, first_attrs, first_metadata, dtype = parts[0]
             if isinstance(first_whole, HealpixGeometry):
                 raise TypeError(
-                    f"the map {name} is a HEALPix map: only maps of beams (beam grids) are joined, HEALPix maps are "
+                    f"the map {name} is a HEALPix map: only gnomonic maps are joined, HEALPix maps are "
                     "put together by their pixels (SnapshotLightconeMap.add_map, partial maps)"
                 )
-            added_keys = sorted(
-                (e["particle_type"], tuple(e["redshift_range"] or ()), bool(e["smoothed"]))
-                for e in json.loads(_text(first_attrs["added"]))
-            )
-            settings = {k: _comparable(v) for k, v in first_metadata.items() if k not in BEAM_SETTING_NAMES}
-            added = {}
+            first_added = json.loads(_text(first_attrs["added"]))
+            added = []
 
             for whole, _, attrs, metadata, _ in parts:
                 if not first_whole.same_lattice(whole):
                     raise ValueError(f"maps are joined only on the same lattice: {whole!r} is not of {first_whole!r}")
                 entries = json.loads(_text(attrs["added"]))
-                keys = sorted(
-                    (e["particle_type"], tuple(e["redshift_range"] or ()), bool(e["smoothed"])) for e in entries
-                )
-                if keys != added_keys or _text(attrs["Units"]) != _text(first_attrs["Units"]):
-                    raise ValueError(f"the maps {name} must hold the same particle types, shells, smoothing and units")
-                if {k: _comparable(v) for k, v in metadata.items() if k not in BEAM_SETTING_NAMES} != settings:
-                    raise ValueError(f"the maps {name} must be of lightcones differing only in their beams")
-
-                for e in entries:
-                    key = (e["particle_type"], tuple(e["redshift_range"] or ()), bool(e["smoothed"]))
-                    if key in added:
-                        added[key]["nr_particles"] += e["nr_particles"]
-                        added[key]["sum_of_values"] += e["sum_of_values"]
-                    else:
-                        added[key] = dict(e)
+                _check_beams_joinable([first_added, entries], [first_metadata, metadata], f"the maps {name}")
+                if _text(attrs["Units"]) != _text(first_attrs["Units"]):
+                    raise ValueError(f"the maps {name} must be in the same units")
+                added += entries
 
             # the smallest rectangle of the lattice holding every map, with no beam shape
-            wholes = [part[0] for part in parts]
-            low = [min(w.first_pixel[k] for w in wholes) for k in (0, 1)]
-            high = [max(w.first_pixel[k] + w.shape[k] for w in wholes) for k in (0, 1)]
-            joined = copy.copy(first_whole)
-            joined._set_window(tuple(low), tuple(int(h - lo) for h, lo in zip(high, low)))
-            joined.beam_axis, joined.beam_side_axes = joined.grid_axis, joined.grid_side_axes
-            joined.ang_radius_deg = joined.ang_side_length_deg = None
+            joined = _bounding_geometry([part[0] for part in parts], clear_beam=True)
 
             covered = np.zeros(joined.shape, dtype=bool)
             layout = h5py.VirtualLayout(shape=joined.shape, dtype=dtype)
@@ -888,14 +1031,8 @@ def write_joined_file(shells, filename, names=None):
                 if attr in dataset.attrs:
                     del dataset.attrs[attr]
             dataset.attrs["number_of_pixels"] = [int(joined.nr_pixels)]
-            dataset.attrs["added"] = json.dumps(list(added.values()))
+            dataset.attrs["added"] = json.dumps(_merge_added(added))
             write_lightcone_metadata(dataset, {**first_metadata, **{k: None for k in BEAM_SETTING_NAMES}})
+            _warn_distortion(joined, name)
 
-            smallest, largest = _pixel_area_range(joined)
-            if smallest < (1.0 - MAX_PIXEL_AREA_VARIATION) * largest:
-                _warn(
-                    f"the pixels of the joined map {name} differ in area by {1.0 - smallest / largest:.1%} (more than "
-                    f"{MAX_PIXEL_AREA_VARIATION:.0%})",
-                    MapDistortionWarning,
-                )
     return filename

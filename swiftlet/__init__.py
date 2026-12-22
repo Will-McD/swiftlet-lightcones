@@ -57,9 +57,9 @@ _PUBLIC_NAMES = {
     # maps of lightcone particles: HEALPix and gnomonic
     "SnapshotLightconeMap": "lightcone_maps",
     "make_healpix_map": "lightcone_maps",
-    "make_beam_map": "lightcone_maps",
+    "make_gnomonic_map": "lightcone_maps",
     "HealpixGeometry": "map_geometry",
-    "BeamGridGeometry": "map_geometry",
+    "GnomonicGeometry": "map_geometry",
 }
 
 _SUBMODULES = (

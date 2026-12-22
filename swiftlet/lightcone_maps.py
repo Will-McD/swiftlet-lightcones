@@ -6,8 +6,8 @@ Two kinds of map, both held by :class:`SnapshotLightconeMap`:
 
 - HEALPix maps (:func:`make_healpix_map`), for large areas of the sky. With ``make_all_sky=False`` a partial map holds
   only the pixels the particles reach, so a beam can be mapped at a higher nside (resolution).
-- gnomonic maps (:func:`make_beam_map`), a gnomonic projection about a beam's axis, for resolutions beyond HEALPix's and
-  for maps of offset beams joined side by side (``join``). A grid filled with particles has at most MAX_SIDE_NPIX
+- Gnomonic maps (:func:`make_gnomonic_map`), a gnomonic projection about a beam's axis, for resolutions beyond HEALPix's
+  and for maps of offset beams joined side by side (``join``). A grid filled with particles has at most MAX_SIDE_NPIX
   pixels a side.
 
 Each particle adds a value, given by a function of its properties, spread over the pixels within its search radius
@@ -47,17 +47,19 @@ import psutil
 from .map_geometry import (  # the pixels of the maps; importable from here too
     MAX_SIDE_NPIX,
     MAX_PIXEL_AREA_VARIATION,
-    BeamGridGeometry,
+    GnomonicGeometry,
     HealpixGeometry,
     MapCoverageWarning,
     MapDistortionWarning,
     PixelSums,
     in_lightcone_beam,
+    _text,
     _warn,
     geometry_from_attributes,
     lightcone_solid_angle,
+    _warn_distortion,
 )
-from .sph_kernels import ProjectedKernel, SPHKernel, get_kernel
+from .sph_kernels import ProjectedKernel, SPHKernel, get_kernel, kernel_from_snapshot
 from .simulation_suites import Simulation
 from .snapshot_cosmology import SnapshotCosmology
 from . import mpi_support
@@ -69,7 +71,7 @@ __all__ = [
     "SnapshotLightconeMap",
     "shifted_beam_vector",
     "make_healpix_map",
-    "make_beam_map",
+    "make_gnomonic_map",
     "make_region_maps",
     "shell_pieces",
     "add_pieces",
@@ -77,6 +79,7 @@ __all__ = [
     "get_angular_hsml",
     "plan_beam_windows",
     "BeamWindow",
+    "make_rank_maps",
 ]
 
 
@@ -201,7 +204,7 @@ def _simulation_of(simulation, metadata):
     Returns the simulation given, or the one in the lightcone's metadata, or None if neither.
 
     :param  simulation: the simulation, or None
-    :type   simulation: swiftlet.Simulation
+    :type   simulation: swiftlet.simulation_suites.Simulation
     :param  metadata:   the lightcone's metadata
     :type   metadata:   dict
     """
@@ -225,7 +228,7 @@ def _projected_kernel(kernel, simulation, metadata):
     :param  kernel:     the kernel (a name, SPHKernel or ProjectedKernel), or None to use the simulation's
     :type   kernel:     str or SPHKernel or swiftlet.sph_kernels.ProjectedKernel
     :param  simulation: the simulation, to read its kernel from of kernel=None
-    :type   simulation: swiftlet.Simulation
+    :type   simulation: swiftlet.simulation_suites.Simulation
     :param  metadata:   the lightcone's metadata, to find the simulation from
     :type   metadata:   dict
     """
@@ -242,7 +245,17 @@ def _projected_kernel(kernel, simulation, metadata):
     # the kernel the simulation was run with, from the HydroScheme of its z = 0 snapshot
     filename = simulation.snapshot_file(simulation.z0_snapshot, 0)
     with hdf5stream_reader.open_file(filename, simulation.remote) as snapshot:
-        return ProjectedKernel(get_kernel(snapshot["HydroScheme"].attrs["Kernel function"]))
+        return ProjectedKernel(kernel_from_snapshot(snapshot))
+
+
+def _shared_kernel(kernel):
+    """
+    Returns a kernel given by name or as an SPHKernel as one ProjectedKernel, tabulated once to share between maps.
+
+    :param  kernel:     the kernel, or None
+    :type   kernel:     str or SPHKernel or swiftlet.sph_kernels.ProjectedKernel
+    """
+    return ProjectedKernel(get_kernel(kernel)) if isinstance(kernel, (str, SPHKernel)) else kernel
 
 
 def _comparable(value):
@@ -299,9 +312,40 @@ def _merge_added(added):
     return list(merged.values())
 
 
-def _text(value):
-    """Returns an attribute as text (h5py may read strings as bytes)."""
-    return value.decode() if isinstance(value, bytes) else str(value)
+def _check_beams_joinable(added, metadata, what):
+    """
+    Refuse maps filled with different particle types, shells or smoothing, or of lightcones differing in more than
+    their beams.
+
+    :param  added:      each map's record of what was added (two lists of dict)
+    :type   added:      list of list
+    :param  metadata:   each map's lightcone metadata (two dicts, or None)
+    :type   metadata:   list of dict
+    :param  what:       the maps, for the errors, e.g. "maps joined"
+    :type   what:       str
+    """
+    keys = [sorted(_added_key(entry) for entry in entries) for entries in added]
+    if keys[0] != keys[1]:
+        raise ValueError(
+            f"{what} must be filled with the same particle types, redshift ranges and smoothing: {keys[1]} is not "
+            f"{keys[0]}"
+        )
+    settings = [{k: _comparable(v) for k, v in (m or {}).items() if k not in BEAM_SETTING_NAMES} for m in metadata]
+    different = sorted(k for k in set(settings[0]) | set(settings[1]) if settings[0].get(k) != settings[1].get(k))
+    if different:
+        raise ValueError(f"{what} must be of lightcones differing only in their beams, not in {different}")
+
+
+def _check_same_kernel(maps):
+    """
+    Refuse two maps smoothed with different kernels.
+
+    :param  maps:   the maps
+    :type   maps:   tuple of SnapshotLightconeMap
+    """
+    a, b = maps
+    if a.kernel is not None and b.kernel is not None and a.kernel is not b.kernel:
+        raise ValueError(f"the maps are smoothed with different kernels: {a.kernel.name}, {b.kernel.name}")
 
 
 def _storable_units(units):
@@ -311,7 +355,7 @@ def _storable_units(units):
     Use the given units if they can be written and read back, otherwise use the preferred units (PREFERRED_UNITS).
 
     :param  units:  the units of the values added to the map
-    :type   units:  unyt.Unit
+    :type   units:  unyt.unit_object.Unit
     """
     try:
         if unyt.Unit(str(units)) == units:
@@ -390,7 +434,7 @@ def make_healpix_map(
                             ProjectedKernel). If None, the simulation's is used
     :type   kernel:         str or SPHKernel or swiftlet.sph_kernels.ProjectedKernel
     :param  simulation:     the simulation, to read its SPH kernel from. If None, the particles' metadata is used
-    :type   simulation:     swiftlet.Simulation
+    :type   simulation:     swiftlet.simulation_suites.Simulation
     :param  nest:           If True, assume nested ordering, otherwise ring ordering.
     :type   nest:           bool
     :param  chunk_size:     number of smoothed particles weighted at once. If None, DEPOSIT_CHUNK_SIZE
@@ -404,7 +448,7 @@ def make_healpix_map(
     return lightcone_map.add(particles, ptype, value_function, smooth=smooth, chunk_size=chunk_size)
 
 
-def make_beam_map(
+def make_gnomonic_map(
     particles,
     ptype,
     value_function,
@@ -416,7 +460,7 @@ def make_beam_map(
     simulation=None,
 ):
     """
-    Returns a map (a gnomonic projection) of a beam lightcone's particles on a grid in the angles from its axis.
+    Returns a gnomonic map of a beam lightcone's particles on a grid in the angles from its axis.
 
     IMPORTANT: A lightcone holds only the particles inside its beam, so the pixels near the beam's edge miss the values
     that would be added by the particles just outside the beam.
@@ -430,7 +474,7 @@ def make_beam_map(
     :param  pixel_size_deg: width [deg] of the pixels
     :type   pixel_size_deg: float
     :param  geometry:       the grid, in place of pixel_size_deg
-    :type   geometry:       BeamGridGeometry
+    :type   geometry:       GnomonicGeometry
     :param  padding_deg:    width [deg] added on each side of the beam
     :type   padding_deg:    float
     :param  smooth:         If True, smooth the particles, otherwise add each to its own pixel
@@ -438,7 +482,7 @@ def make_beam_map(
     :param  kernel:         the SPH kernel, see make_healpix_map. If None, the simulation's
     :type   kernel:         str or SPHKernel or swiftlet.sph_kernels.ProjectedKernel
     :param  simulation:     the simulation, to read its kernel from. If None, use the particles' metadata
-    :type   simulation:     swiftlet.Simulation
+    :type   simulation:     swiftlet.simulation_suites.Simulation
     """
     if (geometry is None) == (pixel_size_deg is None):
         raise TypeError("give pixel_size_deg (for a grid just covering the beam) or geometry, not both")
@@ -446,7 +490,7 @@ def make_beam_map(
     if geometry is None:
         data = particles[ptype] if ptype in particles else particles
         metadata = dict(getattr(data, "metadata", None) or getattr(particles, "metadata", None) or {})
-        geometry = BeamGridGeometry.from_metadata(metadata, pixel_size_deg, padding_deg=padding_deg)
+        geometry = GnomonicGeometry.from_metadata(metadata, pixel_size_deg, padding_deg=padding_deg)
 
     lightcone_map = SnapshotLightconeMap(geometry=geometry, kernel=kernel, simulation=simulation)
 
@@ -458,21 +502,23 @@ def _region_slices(geometry, offset):
     Returns the index of the pixels from a sub-region in the larger map containing the sub-region.
 
     :param  geometry:   the geometry info contained within the sub-regions pixels
-    :type   geometry:   HealpixGeometry or BeamGridGeometry
+    :type   geometry:   HealpixGeometry or GnomonicGeometry
     :param  offset:     the sub-regions offset in the map
-    :type   offset:     int or tuple of two ints
+    :type   offset:     int or tuple
     """
     if isinstance(geometry, HealpixGeometry):
         return slice(offset, offset + geometry.nr_pixels)
     return tuple(slice(o, o + n) for o, n in zip(offset, geometry.shape))
 
 
-def _bounding_geometry(geometries):
+def _bounding_geometry(geometries, clear_beam=False):
     """
     Returns the smallest grid (or range of HEALPix pixels) of the same lattice holding all the regions given.
 
     :param  geometries: the regions pixels, of one lattice
-    :type   geometries: list of BeamGridGeometry
+    :type   geometries: list of GnomonicGeometry
+    :param  clear_beam: If True, the grid has no beam shape and is filled from its own axis (a joined map's)
+    :type   clear_beam: bool
     """
     first = geometries[0]
     if not all(first.same_lattice(g) for g in geometries[1:]):
@@ -482,6 +528,9 @@ def _bounding_geometry(geometries):
     high = [max(g.first_pixel[k] + g.shape[k] for g in geometries) for k in (0, 1)]
     grid = copy.copy(first)
     grid._set_window(tuple(low), tuple(int(h - lo) for h, lo in zip(high, low)))
+    if clear_beam:
+        grid.beam_axis, grid.beam_side_axes = grid.grid_axis, grid.grid_side_axes
+        grid.ang_radius_deg = grid.ang_side_length_deg = None
     return grid
 
 
@@ -492,30 +541,77 @@ def make_region_maps(geometry, max_npix=None, nr_regions=None, kernel=None, simu
     Fill them with add_pieces and put them together with SnapshotLightconeMap.from_regions.
 
     :param  geometry:   the grid (any size)
-    :type   geometry:   BeamGridGeometry
+    :type   geometry:   GnomonicGeometry
     :param  max_npix:   the most pixels along each side of a region. If None and nr_regions is None, MAX_SIDE_NPIX
     :type   max_npix:   int
-    :param  nr_regions: number of sub-regions: along x and y for a beam grid, in place of max_npix; of a HEALPix map
+    :param  nr_regions: number of sub-regions: along x and y for a gnomonic map, in place of max_npix; of a HEALPix map
                         (bands of rings), needed
-    :type   nr_regions: int or tuple of two ints
+    :type   nr_regions: int or tuple
     :param  kernel:     the SPH kernel, see SnapshotLightconeMap
     :type   kernel:     str or SPHKernel or swiftlet.sph_kernels.ProjectedKernel
     :param  simulation: the simulation, see SnapshotLightconeMap
-    :type   simulation: swiftlet.Simulation
+    :type   simulation: swiftlet.simulation_suites.Simulation
     :param  units:      units of the maps, see SnapshotLightconeMap
-    :type   units:      str or unyt.Unit
+    :type   units:      str or unyt.unit_object.Unit
     """
-    if not isinstance(geometry, BeamGridGeometry):
+    if not isinstance(geometry, GnomonicGeometry):
         raise TypeError(
-            "only beam grids are made of regions: a HEALPix map of part of the sky is a partial map "
+            "only gnomonic maps are made of regions: a HEALPix map of part of the sky is a partial map "
             "(make_all_sky=False)"
         )
     regions = geometry.regions(max_npix=max_npix, nr_regions=nr_regions)
-    if isinstance(kernel, (str, SPHKernel)):
-        kernel = ProjectedKernel(get_kernel(kernel))  # tabulated once, shared by the sub-regions
+    kernel = _shared_kernel(kernel)
     return [
         SnapshotLightconeMap(geometry=region, kernel=kernel, simulation=simulation, units=units) for region in regions
     ]
+
+
+def make_rank_maps(geometry, names, comm, kernel=None, simulation=None, units=None, make_all_sky=True):
+    """
+    Returns this MPI rank's part of each of several maps of the same pixels, {name: SnapshotLightconeMap}.
+
+    Each rank's part is the file it writes, ``shell_file_regions(geometry, nr_ranks)[rank]`` gives an equal range of an
+    all-sky map's pixels, a band of a gnomonic map's columns, or the pixels a partial map's particles reach in the
+    rank's range.
+    Called by every rank::
+
+        maps = make_rank_maps(HealpixGeometry(4096), ["GasMass"], comm, make_all_sky=False)
+        pieces = shell_pieces(all_sky, (0.1, 0.2), "PartType0", ["Masses", "SmoothingLengths"], comm=comm)
+        add_pieces(maps, pieces, "PartType0", {"GasMass": gas_mass}, comm=comm)
+
+    :param  geometry:       the whole maps' pixels
+    :type   geometry:       HealpixGeometry or GnomonicGeometry
+    :param  names:          names of the maps
+    :type   names:          list of str
+    :param  comm:           MPI communicator
+    :type   comm:           mpi4py.MPI.Comm
+    :param  kernel:         the SPH kernel, see SnapshotLightconeMap
+    :type   kernel:         str or SPHKernel or swiftlet.sph_kernels.ProjectedKernel
+    :param  simulation:     the simulation, see SnapshotLightconeMap
+    :type   simulation:     swiftlet.simulation_suites.Simulation
+    :param  units:          units of the maps, see SnapshotLightconeMap
+    :type   units:          str or unyt.unit_object.Unit
+    :param  make_all_sky:   If False, partial HEALPix maps
+    :type   make_all_sky:   bool
+    """
+    from .lightcone_map_files import shell_file_regions
+
+    partial = not make_all_sky or getattr(geometry, "is_partial", False)
+    if partial and not isinstance(geometry, HealpixGeometry):
+        raise TypeError(f"make_all_sky=False is for a partial HEALPix map, not of {geometry!r}")
+
+    whole = HealpixGeometry(geometry.nside, geometry.nest) if partial else geometry
+    nr_files = comm.Get_size() if isinstance(whole, HealpixGeometry) else (comm.Get_size(), 1)
+    region = shell_file_regions(whole, nr_files)[comm.Get_rank()]
+
+    if partial:
+        region = HealpixGeometry(region.nside, region.nest, region.pixel_range, ipix=np.zeros(0, dtype=np.int64))
+
+    kernel = _shared_kernel(kernel)
+
+    return {
+        name: SnapshotLightconeMap(geometry=region, kernel=kernel, simulation=simulation, units=units) for name in names
+    }
 
 
 class SnapshotLightconeMap:
@@ -548,7 +644,7 @@ class SnapshotLightconeMap:
     text (e.g. SWIFT's snapshot units).
     """
 
-    _check_size = True  # refuse a geometry too large to fill with particles (see read)
+    _check_size = True  # refuse a geometry too large to fill with particles
 
     def __init__(
         self, nside=None, nest=False, kernel=None, simulation=None, units=None, geometry=None, make_all_sky=True
@@ -562,16 +658,16 @@ class SnapshotLightconeMap:
                                 If None, the kernel is found from the particles metadata.
         :type   kernel:         str or SPHKernel or swiftlet.sph_kernels.ProjectedKernel
         :param  simulation:     the simulation, to read its SPH kernel from. If None, use the particles' metadata
-        :type   simulation:     swiftlet.Simulation
+        :type   simulation:     swiftlet.simulation_suites.Simulation
         :param  units:          units of the map. If None, use the units of the first values added
-        :type   units:          str or unyt.Unit
+        :type   units:          str or unyt.unit_object.Unit
         :param  geometry:       the map's pixels, in place of nside
-        :type   geometry:       HealpixGeometry or BeamGridGeometry
+        :type   geometry:       HealpixGeometry or GnomonicGeometry
         :param  make_all_sky:   If False, a partial HEALPix map of only the pixels the particles reach
         :type   make_all_sky:   bool
         """
         if (geometry is None) == (nside is None):
-            raise TypeError("give nside for an all-sky HEALPix map, or geometry (e.g. a BeamGridGeometry), not both")
+            raise TypeError("give nside for an all-sky HEALPix map, or geometry (e.g. a GnomonicGeometry), not both")
         self.geometry = HealpixGeometry(nside, nest=nest) if geometry is None else geometry
         if not make_all_sky and not getattr(self.geometry, "is_partial", False):
             whole = self.geometry
@@ -600,13 +696,43 @@ class SnapshotLightconeMap:
 
     @property
     def nest(self):
-        """True for the nested HEALPix ordering, False for ring and for a beam grid."""
+        """True for the nested HEALPix ordering, False for ring and for a gnomonic map."""
         return getattr(self.geometry, "nest", False)
 
     @property
     def ipix(self):
         """The HEALPix indices of a partial map's pixels, in the order of its values; None for other maps."""
         return getattr(self.geometry, "ipix", None)
+
+    def _with_pixels(self, geometry, values):
+        """
+        Returns a copy of the map with other pixels and values, and the same settings and record.
+
+        :param  geometry:   the pixels
+        :type   geometry:   HealpixGeometry or GnomonicGeometry
+        :param  values:     their values
+        :type   values:     numpy.ndarray
+        """
+        new = copy.copy(self)
+        new.geometry, new.values = geometry, values
+        new.added = [dict(entry) for entry in self.added]
+        return new
+
+    @classmethod
+    def _unchecked(cls, geometry, **settings):
+        r"""
+        Returns an empty map of pixels of any size, one not filled with particles (made of regions, or read).
+
+        :param  geometry:   the pixels
+        :type   geometry:   HealpixGeometry or GnomonicGeometry
+        :param  \*\*settings: kernel, simulation and units, see SnapshotLightconeMap
+        :type   \*\*settings: dict
+        """
+        lightcone_map = cls.__new__(cls)
+        lightcone_map._check_size = False
+        lightcone_map.__init__(geometry=geometry, **settings)
+        del lightcone_map._check_size
+        return lightcone_map
 
     def to_all_sky(self):
         """
@@ -619,11 +745,8 @@ class SnapshotLightconeMap:
             not geometry.is_partial and geometry.pixel_range != (0, geometry.npix)
         ):
             raise TypeError(f"only a partial or all-sky HEALPix map is made all-sky, not one of {geometry!r}")
-        all_sky = copy.copy(self)
-        all_sky.geometry = HealpixGeometry(geometry.nside, nest=geometry.nest)
-        all_sky.values = np.zeros(all_sky.geometry.shape)
+        all_sky = self._with_pixels(HealpixGeometry(geometry.nside, nest=geometry.nest), np.zeros(geometry.npix))
         all_sky.values[slice(None) if self.ipix is None else self.ipix] = self.values
-        all_sky.added = [dict(entry) for entry in self.added]
         return all_sky
 
     def _set_pixel_sums(self, sums):
@@ -633,7 +756,14 @@ class SnapshotLightconeMap:
         :param  sums:   the pixels and their values
         :type   sums:   PixelSums
         """
-        self.geometry = HealpixGeometry(self.geometry.nside, nest=self.geometry.nest, ipix=sums.ipix)
+        first, end = self.geometry.pixel_range
+        inside = len(sums.ipix) == 0 or (first <= sums.ipix[0] and sums.ipix[-1] < end)
+        self.geometry = HealpixGeometry(
+            self.geometry.nside,
+            nest=self.geometry.nest,
+            pixel_range=self.geometry.pixel_range if inside else None,
+            ipix=sums.ipix,
+        )
         self.values = sums.values
 
     @property
@@ -662,7 +792,7 @@ class SnapshotLightconeMap:
         if not metadata:
             return
 
-        # the map's pixels fit these particles' lightcone (e.g. a beam grid, a beam along its axis), every time
+        # the map's pixels fit these particles' lightcone (e.g. a gnomonic map, a beam along its axis), every time
         self.geometry.check_lightcone(metadata)
 
         if self.metadata is None:
@@ -690,8 +820,8 @@ class SnapshotLightconeMap:
 
         :param  ptype:      the particle type
         :type   ptype:      str
-        :param  z_range:    the redshift range added, or None if not known
-        :type   z_range:    sequence of two floats
+        :param  z_range:    the redshift range (min, max), or None if not known
+        :type   z_range:    sequence of floats
         """
         if z_range is None:
             return
@@ -723,6 +853,7 @@ class SnapshotLightconeMap:
         smooth=True,
         allow_overlap=False,
         chunk_size=None,
+        comm=None,
     ):
         """
         Add the particles (of one type) from a lightcone to the map.
@@ -743,9 +874,58 @@ class SnapshotLightconeMap:
         :type   allow_overlap:  bool
         :param  chunk_size:     the most smoothed particles a HEALPix map weights at once. If None use the default
         :type   chunk_size:     int
+        :param  comm:           MPI communicator, see add_pieces. If None, serial
+        :type   comm:           mpi4py.MPI.Comm
         """
-        add_pieces({"map": self}, [particles], ptype, {"map": value_function}, smooth, allow_overlap, chunk_size)
+        add_pieces(
+            {"map": self}, [particles], ptype, {"map": value_function}, smooth, allow_overlap, chunk_size, comm=comm
+        )
         return self
+
+    def gather(self, comm, root=0):
+        """
+        Returns the whole map put together from every MPI rank's part.
+
+        Called by every rank. For maps small enough to hold on one rank, large maps are written by each rank
+        (write_shell).
+
+        :param  comm:   MPI communicator
+        :type   comm:   mpi4py.MPI.Comm
+        :param  root:   the rank the map is returned on
+        :type   root:   int
+        """
+        parts = comm.gather((self.geometry, self.values), root=root)
+        if comm.Get_rank() != root:
+            return None
+
+        geometries = [geometry for geometry, _ in parts]
+        first = geometries[0]
+        if not all(first.same_lattice(g) for g in geometries[1:]):
+            raise ValueError("the ranks' parts must be of one map's pixels (the same lattice)")
+
+        if isinstance(first, HealpixGeometry):
+            order = np.argsort([g.pixel_range[0] for g in geometries], kind="stable")
+            parts = [parts[k] for k in order]
+            values = np.concatenate([part_values for _, part_values in parts])
+            if first.is_partial:  # the ranks' pixels one after the other: sorted if the ranks' ranges don't overlap
+                geometry = HealpixGeometry(first.nside, first.nest, ipix=np.concatenate([g.ipix for g, _ in parts]))
+            else:
+                ranges = [g.pixel_range for g, _ in parts]
+                if (
+                    ranges[0][0] != 0
+                    or ranges[-1][1] != first.npix
+                    or any(a[1] != b[0] for a, b in zip(ranges[:-1], ranges[1:]))
+                ):
+                    raise ValueError(f"the ranks' parts must cover the map's pixels once: {ranges}")
+                geometry = HealpixGeometry(first.nside, first.nest)
+
+        else:
+            geometry = _bounding_geometry(geometries)
+            values = np.full(geometry.shape, np.nan)
+            for part_geometry, part_values in parts:
+                values[_region_slices(part_geometry, part_geometry.offset_in(geometry))] = part_values
+
+        return self._with_pixels(geometry, values)
 
     def add_map(self, other, allow_overlap=False):
         """
@@ -781,8 +961,7 @@ class SnapshotLightconeMap:
         elif other.geometry != geometry:
             raise ValueError(f"can't add a map of {other.geometry!r} to one of {geometry!r}")
 
-        if self.kernel is not None and other.kernel is not None and self.kernel is not other.kernel:
-            raise ValueError(f"the maps are smoothed with different kernels: {self.kernel.name}, {other.kernel.name}")
+        _check_same_kernel((self, other))
 
         beams = [m.joined_beams or ([_beam_settings(m.metadata)] if m.metadata else []) for m in (self, other)]
         if by_pixels and all(beams) and (self.joined_beams or other.joined_beams or beams[0] != beams[1]):
@@ -824,20 +1003,7 @@ class SnapshotLightconeMap:
         """
         import healpy as hp
 
-        keys = [sorted(_added_key(entry) for entry in m.added) for m in (self, other)]
-        if keys[0] != keys[1]:
-            raise ValueError(
-                f"maps of different beams must be filled with the same particle types, redshift ranges and smoothing: "
-                f"{keys[1]} is not {keys[0]}"
-            )
-        settings = [
-            {k: _comparable(v) for k, v in m.metadata.items() if k not in BEAM_SETTING_NAMES} for m in (self, other)
-        ]
-        different = sorted(k for k in set(settings[0]) | set(settings[1]) if settings[0].get(k) != settings[1].get(k))
-        if different:
-            raise ValueError(
-                f"maps of different beams must be of lightcones differing only in their beams, not {different}"
-            )
+        _check_beams_joinable([self.added, other.added], [self.metadata, other.metadata], "maps of different beams")
         # the pixels both maps hold, whose centres must not be in a beam of each
         common = other.ipix if self.ipix is None else np.intersect1d(self.ipix, other.ipix, assume_unique=True)
         centres = np.array(hp.pix2vec(self.geometry.nside, common, nest=self.geometry.nest)).reshape(3, -1).T
@@ -862,7 +1028,7 @@ class SnapshotLightconeMap:
         The copy keeps the same settings and metadata as the original map.
 
         :param  geometry:   the pixels, inside the map
-        :type   geometry:   HealpixGeometry or BeamGridGeometry
+        :type   geometry:   HealpixGeometry or GnomonicGeometry
         """
         if self.ipix is not None or getattr(geometry, "is_partial", False):
             if not (self.geometry.same_lattice(geometry) and self.ipix is not None and geometry.is_partial):
@@ -874,11 +1040,8 @@ class SnapshotLightconeMap:
                 raise ValueError("the part of a partial map must be of pixels the map holds")
         else:
             where = _region_slices(geometry, geometry.offset_in(self.geometry))
-        part = copy.copy(self)
-        part.geometry = geometry
-        part.values = self.values[where].copy()
-        part.added = [dict(entry) for entry in self.added]
-        return part
+
+        return self._with_pixels(geometry, self.values[where].copy())
 
     def downsample(self, factor, power=-2):
         """
@@ -945,12 +1108,7 @@ class SnapshotLightconeMap:
             # the mean of each block of pixels, times factor^-power (as healpy's ud_grade): the sum for power -2
             values = self.values.reshape(nx, factor, ny, factor).mean(axis=(1, 3)) * float(factor) ** (-power)
 
-        downsampled = copy.copy(self)
-        downsampled.geometry = new_geometry
-        downsampled.values = values
-        downsampled.added = [dict(entry) for entry in self.added]
-
-        return downsampled
+        return self._with_pixels(new_geometry, values)
 
     @property
     def covered(self):
@@ -972,12 +1130,12 @@ class SnapshotLightconeMap:
         :type   other:          SnapshotLightconeMap
         :param  add_to_side:    1 for the side (-x, +x, -y, +y) the other is added on, 0 for the others, e.g. (0, 1, 0,
                                 0)
-        :type   add_to_side:    sequence of four bools or ints
+        :type   add_to_side:    sequence of bool or int
         """
         ga, gb = self.geometry, other.geometry
-        if not (isinstance(ga, BeamGridGeometry) and isinstance(gb, BeamGridGeometry)):
+        if not (isinstance(ga, GnomonicGeometry) and isinstance(gb, GnomonicGeometry)):
             raise TypeError(
-                "only maps of beams (beam grids) can be joined. HEALPix maps are put together by their pixels with "
+                "only gnomonic maps can be joined. HEALPix maps are put together by their pixels with "
                 "add_map (see make_all_sky=False)"
             )
         if not ga.same_lattice(gb):
@@ -989,31 +1147,11 @@ class SnapshotLightconeMap:
             raise ValueError(f"add_to_side marks one of the sides {JOIN_SIDES}, e.g. (0, 1, 0, 0), not {add_to_side}")
         side = JOIN_SIDES[sides.index(True)]
 
-        keys = [sorted(_added_key(entry) for entry in m.added) for m in (self, other)]
-        if keys[0] != keys[1]:
-            raise ValueError(
-                f"maps joined must be filled with the same particle types, redshift ranges and smoothing: {keys[1]} is "
-                f"not {keys[0]}"
-            )
-        if self.kernel is not None and other.kernel is not None and self.kernel is not other.kernel:
-            raise ValueError(f"the maps are smoothed with different kernels: {self.kernel.name}, {other.kernel.name}")
-        settings = [
-            {k: _comparable(v) for k, v in (m.metadata or {}).items() if k not in BEAM_SETTING_NAMES}
-            for m in (self, other)
-        ]
-        different = sorted(k for k in set(settings[0]) | set(settings[1]) if settings[0].get(k) != settings[1].get(k))
-        if different:
-            raise ValueError(f"maps joined must be of lightcones differing only in their beams, not in {different}")
+        _check_beams_joinable([self.added, other.added], [self.metadata, other.metadata], "maps joined")
+        _check_same_kernel((self, other))
 
         # the joined window, and where each map is in it
-        low = [min(ga.first_pixel[k], gb.first_pixel[k]) for k in (0, 1)]
-        high = [max(ga.first_pixel[k] + ga.shape[k], gb.first_pixel[k] + gb.shape[k]) for k in (0, 1)]
-
-        geometry = copy.copy(ga)
-        geometry._set_window(tuple(low), tuple(int(h - lo) for h, lo in zip(high, low)))
-        geometry.beam_axis, geometry.beam_side_axes = geometry.grid_axis, geometry.grid_side_axes
-        geometry.ang_radius_deg = geometry.ang_side_length_deg = None
-
+        geometry = _bounding_geometry([ga, gb], clear_beam=True)
         covered_a = np.isfinite(self.values)
         where_a = _region_slices(ga, ga.offset_in(geometry))
         where_b = _region_slices(gb, gb.offset_in(geometry))
@@ -1043,22 +1181,14 @@ class SnapshotLightconeMap:
         else:
             values[where_b] = unyt.unyt_array(other.values, other.units).to_value(units)
 
-        joined = copy.copy(self)
-        joined.geometry, joined.values, joined.units = geometry, values, units
+        joined = self._with_pixels(geometry, values)
+        joined.units = units
         if joined.kernel is None:
             joined.kernel, joined._projected = other.kernel, other._projected
-
         joined.metadata = None if self.metadata is None else {**self.metadata, **{k: None for k in BEAM_SETTING_NAMES}}
         joined.added = _merge_added(self.added + other.added)
 
-        smallest, largest = _pixel_area_range(geometry)
-        if smallest < (1.0 - MAX_PIXEL_AREA_VARIATION) * largest:
-            _warn(
-                f"the pixels of the joined map differ in area by {1.0 - smallest / largest:.1%} (more than "
-                f"{MAX_PIXEL_AREA_VARIATION:.0%}): it reaches {max(geometry.half_width_deg):.3g} deg from the "
-                "lattice's axis, where the gnomonic projection stretches the pixels",
-                MapDistortionWarning,
-            )
+        _warn_distortion(geometry)
         return joined
 
     @property
@@ -1078,16 +1208,16 @@ class SnapshotLightconeMap:
         :type   region_maps:    list of SnapshotLightconeMap
         :param  geometry:       the map's pixels. If None, the smallest grid (or range of HEALPix pixels) holding the
                                 maps sub-regions
-        :type   geometry:       HealpixGeometry or BeamGridGeometry
+        :type   geometry:       HealpixGeometry or GnomonicGeometry
         """
         region_maps = list(region_maps)
         if not region_maps:
             raise ValueError("no regions")
         first = region_maps[0]
-        if not isinstance(first.geometry, BeamGridGeometry):
+        if not isinstance(first.geometry, GnomonicGeometry):
             raise TypeError(
-                "only beam grids are made of regions: HEALPix maps are put together by their pixels with add_map (see "
-                "make_all_sky=False)"
+                "only gnomonic maps are made of regions: HEALPix maps are put together by their pixels with add_map "
+                "(see make_all_sky=False)"
             )
         if geometry is None:
             geometry = _bounding_geometry([region.geometry for region in region_maps])
@@ -1100,10 +1230,9 @@ class SnapshotLightconeMap:
             region_settings = {k: _comparable(v) for k, v in (region.metadata or {}).items()}
             if region_settings != {k: _comparable(v) for k, v in (first.metadata or {}).items()}:
                 raise ValueError("the sub-regions of a map must be of the same lightcone")
-        lightcone_map = cls.__new__(cls)
-        lightcone_map._check_size = False  # a map made of sub-regions may be larger than one filled with particles
-        lightcone_map.__init__(geometry=geometry, kernel=first._projected or first.kernel, simulation=first.simulation)
-        del lightcone_map._check_size
+
+        # a map made of regions may be larger than one filled with particles
+        lightcone_map = cls._unchecked(geometry, kernel=first._projected or first.kernel, simulation=first.simulation)
         covered = np.zeros(geometry.shape, dtype=np.int8)
         for region in region_maps:
             offset = region.geometry.offset_in(geometry)
@@ -1113,11 +1242,13 @@ class SnapshotLightconeMap:
                 values = values.to_value(first.units)
             lightcone_map.values[where] = values
             covered[where] += 1
+
         if not np.all(covered == 1):
             raise ValueError(
                 f"the sub-regions must cover the map's {geometry.nr_pixels} pixels only once: {np.sum(covered == 0)} "
                 f"pixels are covered once and {np.sum(covered > 1)} pixels are covered more than once"
             )
+
         lightcone_map.units = first.units
         lightcone_map.metadata = None if first.metadata is None else dict(first.metadata)
         lightcone_map.added = [dict(entry) for entry in first.added]
@@ -1214,7 +1345,7 @@ class SnapshotLightconeMap:
         :param  name:       name of the map's dataset (or group, of a partial HEALPix map)
         :type   name:       str
         :param  simulation: the simulation, to read its SPH kernel from if the map has none yet
-        :type   simulation: swiftlet.Simulation
+        :type   simulation: swiftlet.simulation_suites.Simulation
         """
         import h5py
 
@@ -1240,23 +1371,17 @@ class SnapshotLightconeMap:
         :param  dataset:    the map's dataset or group (written by write, or lightcone_map_files.write_shell_file)
         :type   dataset:    h5py.Dataset or h5py.Group
         :param  geometry:   the pixels of the map returned
-        :type   geometry:   HealpixGeometry or BeamGridGeometry
+        :type   geometry:   HealpixGeometry or GnomonicGeometry
         :param  simulation: the simulation, to read its SPH kernel from if the map has none yet
-        :type   simulation: swiftlet.Simulation
+        :type   simulation: swiftlet.simulation_suites.Simulation
         """
         from .snapshot_lightcone import read_lightcone_metadata
 
         attrs = dataset.attrs
         kernel = _text(attrs["SPH kernel"])
-        lightcone_map = cls.__new__(cls)
-        lightcone_map._check_size = False
-        lightcone_map.__init__(
-            geometry=geometry,
-            kernel=None if kernel == "none" else kernel,
-            simulation=simulation,
-            units=_text(attrs["Units"]),
+        lightcone_map = cls._unchecked(
+            geometry, kernel=None if kernel == "none" else kernel, simulation=simulation, units=_text(attrs["Units"])
         )
-        del lightcone_map._check_size
         lightcone_map.metadata = read_lightcone_metadata(dataset) or None
         lightcone_map.added = json.loads(_text(attrs["added"]))
         lightcone_map.joined_beams = json.loads(_text(attrs["joined_beams"])) if "joined_beams" in attrs else None
@@ -1264,7 +1389,13 @@ class SnapshotLightconeMap:
 
 
 def shell_pieces(
-    lightcone, redshift_range, ptype, property_names, use_snapshots=None, max_particles_per_read=None
+    lightcone,
+    redshift_range,
+    ptype,
+    property_names,
+    use_snapshots=None,
+    max_particles_per_read=None,
+    comm=None,
 ) -> Iterator:
     """
     Yields the particles of a lightcone piece-by-piece.
@@ -1287,9 +1418,17 @@ def shell_pieces(
     :type   max_particles_per_read: int
     :yield:                         the particles of each piece, with the lightcone's metadata (see iter_file_pieces)
     :ytype:                         swiftlet.snapshot_lightcone.LightconeOutput
+    :param  comm:                   MPI communicator, for this rank's share of the files. If None, every file
+    :type   comm:                   mpi4py.MPI.Comm
     """
-    nr_files, _ = lightcone.gather_files(ptype, redshift_range, use_snapshots)
-    for file_number in range(nr_files):
+    if comm is None:
+        file_numbers = range(lightcone.gather_files(ptype, redshift_range, use_snapshots)[0])
+    else:
+        plans = lightcone._gather_files_for_ptype(ptype, redshift_range, use_snapshots, comm=comm).plans
+        file_numbers = lightcone._assign_files_to_ranks([plan.nr_placed for plan in plans], comm.Get_size())
+        file_numbers = file_numbers[comm.Get_rank()]
+
+    for file_number in file_numbers:
         yield from lightcone.iter_file_pieces(
             file_number, ptype, property_names, max_particles_per_read=max_particles_per_read
         )
@@ -1365,7 +1504,7 @@ def _start_pieces(groups, data, metadata, ptype, smooth, allow_overlap):
     return z_range
 
 
-def add_pieces(maps, pieces, ptype, value_functions, smooth=True, allow_overlap=False, chunk_size=None):
+def add_pieces(maps, pieces, ptype, value_functions, smooth=True, allow_overlap=False, chunk_size=None, comm=None):
     """
     Add the particles from one lightcone, given piece by piece, to several maps, and return the number of particles
     added.
@@ -1395,6 +1534,8 @@ def add_pieces(maps, pieces, ptype, value_functions, smooth=True, allow_overlap=
     :type   allow_overlap:      bool
     :param  chunk_size:         see SnapshotLightconeMap.add
     :type   chunk_size:         int
+    :param  comm:               MPI communicator, called by every rank. If None, serial
+    :type   comm:               mpi4py.MPI.Comm
     """
     if set(maps) != set(value_functions):
         raise KeyError(f"give a value function for each map: maps {sorted(maps)}, functions {sorted(value_functions)}")
@@ -1410,83 +1551,401 @@ def add_pieces(maps, pieces, ptype, value_functions, smooth=True, allow_overlap=
             raise ValueError(f"the regions of map {name} must be of one map's pixels (the same lattice)")
         if len(regions) > 1 and any(region.ipix is not None for region in regions):
             raise ValueError(f"a partial map is filled whole: give map {name} alone, not in a list of regions")
+
+    if comm is not None:
+        return _add_pieces_on_ranks(groups, pieces, ptype, value_functions, smooth, allow_overlap, chunk_size, comm)
+
     totals = {name: [0, 0.0] for name in groups}  # particles and sum of values of each map
 
     z_range = None
     first = True
     for piece in pieces:
-        metadata = dict(getattr(piece, "metadata", None) or {})
-        data = piece[ptype] if ptype in piece else piece
-        metadata = dict(getattr(data, "metadata", None) or metadata)
-        if first:
-            z_range = _start_pieces(groups, data, metadata, ptype, smooth, allow_overlap)
-            first = False
-        else:
-            if _redshift_range_of(metadata) != z_range:
-                raise ValueError(
-                    f"the pieces must be of one shell: a piece of redshifts {_redshift_range_of(metadata)} after "
-                    f"{z_range}"
-                )
-            for regions in groups.values():
-                regions[0]._check_lightcone(metadata)
-        coordinates = data["Coordinates"]
+        z_range, coordinates, angular_hsml, values = _read_piece(
+            groups, piece, ptype, value_functions, smooth, allow_overlap, None if first else z_range
+        )
+        first = False
         nr = len(coordinates)
         if nr == 0:
             continue
 
-        angular_hsml = get_angular_hsml(coordinates, data["SmoothingLengths"]) if smooth else None
-
-        shared_sums = []  # (projected kernel, regions' pixels, kernel sums) of this piece, for maps of the same regions
         for name, regions in groups.items():
-            # the values, one per particle, in the map's units (those of the first values added)
-            values = value_functions[name](data, ptype)
-            values = values if isinstance(values, unyt.unyt_array) else unyt.unyt_array(values, "dimensionless")
-            if values.shape != (nr,):
-                raise ValueError(f"value_function gave shape {values.shape}, not one value per particle ({nr},)")
-
-            units = next((t.units for t in regions if t.units is not None), None) or _storable_units(values.units)
+            # in the map's units (those of the first values added)
+            units = next((t.units for t in regions if t.units is not None), None) or _storable_units(values[name].units)
             for region in regions:
                 region.units = region.units or units
 
-            values = np.asarray(values.to_value(units), dtype=float)
+            values[name] = np.asarray(values[name].to_value(units), dtype=float)
             totals[name][0] += nr
-            totals[name][1] += float(np.sum(values))
-
-            projected, search, sums = None, np.zeros(nr), None
-            if smooth:
-                projected = regions[0]._projected
-                search = projected.gamma * angular_hsml
-                pixels = [region.geometry for region in regions]
-                sums = next((s for p, g, s in shared_sums if p is projected and g == pixels), None)
-                if sums is None:
-                    sums = np.full(nr, -1.0)
-                    shared_sums.append((projected, pixels, sums))
-
-            for region in regions:
-                reach = np.flatnonzero(region.geometry.reaching(coordinates, search))
-                if len(reach) == 0:
-                    continue
-                if len(reach) == nr:  # all of them (e.g. a whole HEALPix map): no copies
-                    reach = slice(None)
-                region_sums = None if sums is None else sums[reach]
-                # a partial map gets the pixels the particles reach
-                target = region.values if region.ipix is None else PixelSums(region.ipix, region.values)
-                region.geometry.deposit(
-                    target,
-                    coordinates[reach],
-                    values[reach],
-                    None if angular_hsml is None else angular_hsml[reach],
-                    projected,
-                    chunk_size,
-                    totals=region_sums,
-                )
-                if region.ipix is not None:
-                    region._set_pixel_sums(target)
-                if sums is not None:
-                    sums[reach] = region_sums
+            totals[name][1] += float(np.sum(values[name]))
+        _deposit_piece(groups, coordinates, angular_hsml, values, chunk_size)
     if first:
         return 0
+    _record_shell(groups, ptype, z_range, totals, smooth)
+    return int(next(iter(totals.values()))[0])
 
+
+def _raise_on_every_rank(comm, error):
+    """
+    Raise an error on every MPI rank if any rank has an error.
+
+    :param  comm:   MPI communicator
+    :type   comm:   mpi4py.MPI.Comm
+    :param  error:  this rank's error, or None
+    :type   error:  Exception
+    """
+    errors = comm.allgather(None if error is None else f"{type(error).__name__}: {error}")
+    if error is not None:
+        raise error
+
+    failed = [(rank, text) for rank, text in enumerate(errors) if text is not None]
+    if failed:
+        raise RuntimeError(f"MPI rank {failed[0][0]} failed: {failed[0][1]}")
+
+
+def _routing_geometry(geometry):
+    """
+    Returns the pixels from an MPI rank's part of a map so particles can be sent to the rank.
+
+    :param  geometry:   the part's pixels
+    :type   geometry:   HealpixGeometry or GnomonicGeometry
+    """
+    if getattr(geometry, "is_partial", False):
+        return HealpixGeometry(geometry.nside, nest=geometry.nest, pixel_range=geometry.pixel_range)
+
+    return geometry
+
+
+def _add_pieces_on_ranks(groups, pieces, ptype, value_functions, smooth, allow_overlap, chunk_size, comm):
+    """
+    add_pieces on MPI ranks, and return the number of particles added on every rank.
+
+    A piece of each rank at a time, until every rank has run out of particles to add.
+    Each rank sends its particles to the ranks whose parts they reach, and adds those it receives to its own.
+    The maps' units and kernels, the shell and the lightcone are agreed between the ranks, and an error on any rank is
+    raised on all of them.
+
+    :param  groups:             this rank's regions of each map, {name: list of SnapshotLightconeMap}
+    :type   groups:             dict
+    :param  pieces:             this rank's pieces of the shell
+    :type   pieces:             iterable of swiftlet.snapshot_lightcone.LightconeOutput
+    :param  ptype:              the particle type
+    :type   ptype:              str
+    :param  value_functions:    the value function of each map, {name: function}
+    :type   value_functions:    dict
+    :param  smooth:             If True, smooth the particles
+    :type   smooth:             bool
+    :param  allow_overlap:      see SnapshotLightconeMap.add
+    :type   allow_overlap:      bool
+    :param  chunk_size:         see SnapshotLightconeMap.add
+    :type   chunk_size:         int
+    :param  comm:               MPI communicator
+    :type   comm:               mpi4py.MPI.Comm
+    """
+    from .mpi_support import exchange_particles
+
+    names = sorted(groups)
+    regions_of = comm.allgather({name: [_routing_geometry(r.geometry) for r in groups[name]] for name in names})
+    if any(sorted(rank_regions) != names for rank_regions in regions_of):
+        raise ValueError(f"every MPI rank must fill the same maps: {[sorted(r) for r in regions_of]}")
+    totals = {name: [0, 0.0] for name in names}  # particles and sum of values of this rank's pieces
+    iterator = iter(pieces)
+    z_range, started, round_nr, error = None, False, 0, None
+    while True:
+        # this rank's next piece, checked, and its particles' values
+        piece, coordinates, angular_hsml, values = None, np.zeros((0, 3)), np.zeros(0), {}
+        try:
+            if error is None:
+                piece = next(iterator, None)
+            if piece is not None:
+                z_range, coordinates, hsml, values = _read_piece(
+                    groups, piece, ptype, value_functions, smooth, allow_overlap, z_range if started else None
+                )
+                started = True
+
+                if hasattr(coordinates, "units"):
+                    coordinates = coordinates.to_value(unyt.Mpc).reshape(-1, 3)
+                else:
+                    coordinates = coordinates.reshape(-1, 3)
+
+                angular_hsml = np.zeros(len(coordinates)) if hsml is None else hsml
+        except Exception as raised:  # raised on every rank
+            error = raised
+        _raise_on_every_rank(comm, error)
+        if comm.allreduce(int(piece is not None)) == 0:
+            break
+
+        if round_nr == 0:  # the shell and kernels of the ranks with pieces
+            started_info = comm.allgather(
+                (z_range, {name: groups[name][0].kernel.name if smooth and started else None for name in names})
+            )
+            ranges = {tuple(info[0]) for info in started_info if info[0] is not None}
+            if len(ranges) > 1:
+                raise ValueError(f"the ranks' pieces must be of one shell, not of redshifts {sorted(ranges)}")
+            z_range = next((list(info[0]) for info in started_info if info[0] is not None), None)
+            if smooth:
+                _agree_kernels(groups, names, [info[1] for info in started_info])
+        round_nr += 1
+
+        # the maps' units: those already set, or of the first values on any rank
+        candidates = comm.allgather(
+            {
+                name: str(groups[name][0].units or (_storable_units(values[name].units) if name in values else ""))
+                for name in names
+            }
+        )
+        for name in names:
+            chosen = next((c[name] for c in candidates if c[name]), "")
+            for region in groups[name]:
+                region.units = region.units or (unyt.Unit(chosen) if chosen else None)
+
+        # send each particle to every rank whose regions it reaches
+        try:
+            send_values = []
+            for name in names:
+                v = np.asarray(values[name].to_value(groups[name][0].units), dtype=float) if values else np.zeros(0)
+                totals[name][0] += len(v)
+                totals[name][1] += float(np.sum(v))
+                send_values.append(v)
+            search = {
+                name: (groups[name][0]._projected.gamma * angular_hsml if smooth else np.zeros(len(coordinates)))
+                for name in names
+            }
+            index, dest = [], []
+            for rank, rank_regions in enumerate(regions_of):
+                reach = np.zeros(len(coordinates), dtype=bool)
+                for name in names:
+                    for geometry in rank_regions[name]:
+                        reach |= geometry.reaching(coordinates, search[name])
+                index.append(np.flatnonzero(reach))
+                dest.append(np.full(len(index[-1]), rank, dtype=np.int64))
+            index, dest = np.concatenate(index), np.concatenate(dest)
+            arrays = [coordinates[index], (angular_hsml if smooth else np.zeros(len(coordinates)))[index]]
+            arrays += [v[index] for v in send_values]
+        except Exception as raised:
+            error = raised
+        _raise_on_every_rank(comm, error)
+        received = exchange_particles(dest, arrays, comm)
+
+        try:  # the particles reaching this rank's regions
+            if len(received[0]):
+                _deposit_piece(
+                    groups,
+                    received[0],
+                    received[1] if smooth else None,
+                    dict(zip(names, received[2:])),
+                    chunk_size,
+                )
+        except Exception as raised:  # raised on every rank at the next round
+            error = raised
+
+    if z_range is None:  # no rank had any pieces
+        return 0
+    # every rank's particles, and one lightcone for all
+    totals = {name: [comm.allreduce(totals[name][0]), comm.allreduce(totals[name][1])] for name in names}
+    rank_metadata = comm.allgather({name: groups[name][0].metadata for name in names})
+    try:
+        for name in names:
+            for metadata in (m[name] for m in rank_metadata if m[name] is not None):
+                for region in groups[name]:
+                    region._check_lightcone(metadata)
+    except Exception as raised:
+        error = raised
+    _raise_on_every_rank(comm, error)
+    _record_shell(groups, ptype, z_range, totals, smooth)
+    return int(totals[names[0]][0])
+
+
+def _agree_kernels(groups, names, rank_kernels):
+    """
+    Give each map on this MPI rank the SPH kernel.
+
+    :param  groups:         this rank's regions of each map, {name: list of SnapshotLightconeMap}
+    :type   groups:         dict
+    :param  names:          the maps' names
+    :type   names:          list of str
+    :param  rank_kernels:   the kernel name each rank found for each map (None without pieces)
+    :type   rank_kernels:   list of dict
+    """
+    projected_of = {}  # tabulated once per kernel on this rank
+    for name in names:
+        found = {k[name] for k in rank_kernels if k[name] is not None}
+
+        if len(found) > 1:
+            raise ValueError(f"the map {name} is smoothed with different kernels on different ranks: {sorted(found)}")
+
+        regions = groups[name]
+        if regions[0]._projected is None:
+            if not found:
+                raise ValueError(f"no rank found the SPH kernel of the map {name}: give kernel=")
+            kernel = found.pop()
+            if kernel not in projected_of:
+                projected_of[kernel] = ProjectedKernel(get_kernel(kernel))
+
+            for region in regions:
+                region.kernel, region._projected = projected_of[kernel].kernel, projected_of[kernel]
+
+        projected_of.setdefault(regions[0].kernel.name, regions[0]._projected)
+
+
+def _read_piece(groups, piece, ptype, value_functions, smooth, allow_overlap, z_range):
+    """
+    Check a piece of a shell, and return the shell's redshift range, the piece's coordinates, angular smoothing lengths
+    (None without smoothing) and values for each map.
+
+    :param  groups:             the regions of each map, {name: list of SnapshotLightconeMap}
+    :type   groups:             dict
+    :param  piece:              the piece
+    :type   piece:              swiftlet.snapshot_lightcone.LightconeOutput
+    :param  ptype:              the particle type
+    :type   ptype:              str
+    :param  value_functions:    the value function of each map, {name: function}
+    :type   value_functions:    dict
+    :param  smooth:             If True, the particles are smoothed
+    :type   smooth:             bool
+    :param  allow_overlap:      see SnapshotLightconeMap.add
+    :type   allow_overlap:      bool
+    :param  z_range:            the redshift range of the shell's first piece, or None for the first piece
+    :type   z_range:            list of two floats
+    """
+    data, metadata = _piece_data(piece, ptype)
+    if z_range is None:
+        z_range = _start_pieces(groups, data, metadata, ptype, smooth, allow_overlap)
+    else:
+        _check_next_piece(groups, metadata, z_range)
+    coordinates = data["Coordinates"]
+    angular_hsml = get_angular_hsml(coordinates, data["SmoothingLengths"]) if smooth else None
+    values = _values_of(groups, data, ptype, value_functions, len(coordinates))
+    return z_range, coordinates, angular_hsml, values
+
+
+def _piece_data(piece, ptype):
+    """
+    Returns a piece of the lightcones particle data (+ metadata) for one particle type.
+
+    :param  piece:  the piece
+    :type   piece:  swiftlet.snapshot_lightcone.LightconeOutput
+    :param  ptype:  the particle type
+    :type   ptype:  str
+    """
+    metadata = dict(getattr(piece, "metadata", None) or {})
+    data = piece[ptype] if ptype in piece else piece
+    return data, dict(getattr(data, "metadata", None) or metadata)
+
+
+def _check_next_piece(groups, metadata, z_range):
+    """
+    Refuse a piece of another lightcone.
+
+    :param  groups:     the regions of each map, {name: list of SnapshotLightconeMap}
+    :type   groups:     dict
+    :param  metadata:   the piece's metadata
+    :type   metadata:   dict
+    :param  z_range:    the first piece's redshift range
+    :type   z_range:    list of two floats
+    """
+    if _redshift_range_of(metadata) != z_range:
+        raise ValueError(
+            f"the pieces must be of one shell: a piece of redshifts {_redshift_range_of(metadata)} after {z_range}"
+        )
+    for regions in groups.values():
+        regions[0]._check_lightcone(metadata)
+
+
+def _values_of(groups, data, ptype, value_functions, nr):
+    """
+    Returns the value each particle of a piece adds to each map, {name: unyt array}.
+
+    :param  groups:             the regions of each map, {name: list of SnapshotLightconeMap}
+    :type   groups:             dict
+    :param  data:               the piece's particle data
+    :type   data:               dict
+    :param  ptype:              the particle type
+    :type   ptype:              str
+    :param  value_functions:    the value function of each map, {name: function}
+    :type   value_functions:    dict
+    :param  nr:                 number of particles of the piece
+    :type   nr:                 int
+    """
+    values = {}
+    for name in groups:
+        value = value_functions[name](data, ptype)
+        value = value if isinstance(value, unyt.unyt_array) else unyt.unyt_array(value, "dimensionless")
+        if value.shape != (nr,):
+            raise ValueError(f"value_function gave shape {value.shape}, not one value per particle ({nr},)")
+        values[name] = value
+    return values
+
+
+def _deposit_piece(groups, coordinates, angular_hsml, values, chunk_size):
+    """
+    Add particles to the regions of each map that they reach, each particle's kernel summed once for a map's regions.
+
+    :param  groups:         the regions of each map, {name: list of SnapshotLightconeMap}
+    :type   groups:         dict
+    :param  coordinates:    positions relative to the observer, shape (N, 3)
+    :type   coordinates:    unyt.unyt_array or numpy.ndarray
+    :param  angular_hsml:   angular smoothing lengths [radian], or None for no smoothing
+    :type   angular_hsml:   numpy.ndarray
+    :param  values:         the values of each map in its units, {name: numpy.ndarray}
+    :type   values:         dict
+    :param  chunk_size:     see SnapshotLightconeMap.add
+    :type   chunk_size:     int
+    """
+    nr = len(coordinates)
+    shared_sums = []  # (projected kernel, regions' pixels, kernel sums), for maps of the same regions
+    for name, regions in groups.items():
+        projected, search, sums = None, np.zeros(nr), None
+
+        if angular_hsml is not None:
+            projected = regions[0]._projected
+            search = projected.gamma * angular_hsml
+            pixels = [region.geometry for region in regions]
+            sums = next((s for p, g, s in shared_sums if p is projected and g == pixels), None)
+            if sums is None:
+                sums = np.full(nr, -1.0)
+                shared_sums.append((projected, pixels, sums))
+
+        for region in regions:
+            reach = np.flatnonzero(region.geometry.reaching(coordinates, search))
+            if len(reach) == 0:
+                continue
+            if len(reach) == nr:  # all of them (e.g. a whole HEALPix map): no copies
+                reach = slice(None)
+            region_sums = None if sums is None else sums[reach]
+            # a partial map gets the pixels the particles reach
+            target = region.values
+            if region.ipix is not None:
+                target = PixelSums(region.ipix, region.values, region.geometry.pixel_range[0])
+            region.geometry.deposit(
+                target,
+                coordinates[reach],
+                values[name][reach],
+                None if angular_hsml is None else angular_hsml[reach],
+                projected,
+                chunk_size,
+                totals=region_sums,
+            )
+            if region.ipix is not None:
+                region._set_pixel_sums(target)
+            if sums is not None:
+                sums[reach] = region_sums
+
+
+def _record_shell(groups, ptype, z_range, totals, smooth):
+    """
+    Record the lightcone shell once on each region of each map.
+
+    :param  groups:     the regions of each map, {name: list of SnapshotLightconeMap}
+    :type   groups:     dict
+    :param  ptype:      the particle type
+    :type   ptype:      str
+    :param  z_range:    the shell's redshift range
+    :type   z_range:    list of two floats
+    :param  totals:     number of particles and sum of values of each map, {name: [number, sum]}
+    :type   totals:     dict
+    :param  smooth:     If True, the particles were smoothed
+    :type   smooth:     bool
+    """
     # each region records the shell once, with all its particles and values
     for name, regions in groups.items():
         for region in regions:
@@ -1512,7 +1971,7 @@ class BeamWindow:
     and the square beam whose lightcone fills it.
     """
 
-    geometry: "BeamGridGeometry"
+    geometry: "GnomonicGeometry"
     beam_vector: np.ndarray
     ang_side_length_deg: float
     square_rotation_deg: float
@@ -1522,7 +1981,7 @@ class BeamWindow:
         Returns the window's SnapshotSquareBeam.
 
         :param  simulation: the simulation
-        :type   simulation: swiftlet.Simulation
+        :type   simulation: swiftlet.simulation_suites.Simulation
         :param  \*\*kwargs: the lightcone's other settings (e.g. orientation_lock), the same for every window
         :type   \*\*kwargs: dict
         """
@@ -1539,12 +1998,13 @@ class BeamWindow:
 
 def _pixel_area_range(geometry):
     """
-    Returns the range of pixel areas [steradian] in a beam grid as a tuple(corner pixels, pixels closest to beam axis).
+    Returns the range of pixel areas [steradian] in a gnomonic map as a tuple(corner pixels, pixels closest to beam axis
+    ).
 
     Note a gnomonic projection's pixels area on the celestial sphere shrink away from the axis.
 
     :param  geometry:   the grid
-    :type   geometry:   BeamGridGeometry
+    :type   geometry:   GnomonicGeometry
     """
     nx, ny = geometry.shape
     nearest = [int(np.clip(np.round(-f - 0.5), 0, n - 1)) for f, n in zip(geometry.first_pixel, geometry.shape)]
@@ -1558,7 +2018,7 @@ def _pixel_area_range(geometry):
 def plan_beam_windows(beam_vector, nr_windows, window_npix, pixel_size_deg, margin_deg, square_rotation_deg=0.0):
     """
     Returns the pixels of a large map made of the maps of square beams offset from one another, and its windows
-    (the whole map's BeamGridGeometry, list of BeamWindow in the order of BeamGridGeometry.regions).
+    (the whole map's GnomonicGeometry, list of BeamWindow in the order of GnomonicGeometry.regions).
 
     The map is a grid of nr_windows windows of window_npix pixels a side, centred on beam_vector. Each window is filled
     from a square beam pointed at its centre, reaching margin_deg beyond it.
@@ -1568,7 +2028,7 @@ def plan_beam_windows(beam_vector, nr_windows, window_npix, pixel_size_deg, marg
     :param  beam_vector:            the whole maps axis, which is set as the axis along the beam
     :type   beam_vector:            array-like, shape (3,)
     :param  nr_windows:             number of windows along x and y
-    :type   nr_windows:             tuple of two ints
+    :type   nr_windows:             tuple
     :param  window_npix:            number of pixels along each side of a window
     :type   window_npix:            int
     :param  pixel_size_deg:         width [deg] of the pixels
@@ -1598,7 +2058,7 @@ def plan_beam_windows(beam_vector, nr_windows, window_npix, pixel_size_deg, marg
 
     half = tuple(0.5 * n * window_npix * pixel_size_deg for n in nr_windows)
 
-    whole = BeamGridGeometry(axis, half, pixel_size_deg, side_axes=side_axes)
+    whole = GnomonicGeometry(axis, half, pixel_size_deg, side_axes=side_axes)
     whole._set_window(tuple(-0.5 * n * window_npix for n in nr_windows), tuple(n * window_npix for n in nr_windows))
 
     windows = []

@@ -36,6 +36,21 @@ The main classes and functions for accessing the snapshots and halo catalogues o
    ~simulation_suites.read_output_selection
    ~snapshot_cosmology.SnapshotCosmology
 
+Maps
+----
+
+The main classes and functions for making HEALPix and gnomonic maps of lightcone particles, smoothed with the SPH
+kernel. Writing maps to the files of lightcone shells is in :mod:`swiftlet.lightcone_map_files`.
+
+.. autosummary::
+   :nosignatures:
+
+   ~lightcone_maps.SnapshotLightconeMap
+   ~lightcone_maps.make_healpix_map
+   ~lightcone_maps.make_gnomonic_map
+   ~map_geometry.HealpixGeometry
+   ~map_geometry.GnomonicGeometry
+
 
 Internal structure of a lightcone
 ---------------------------------
@@ -56,7 +71,7 @@ All Modules
 -----------
 
 Below are lists of all the modules, with the classes and functions used for building lightcones
-(see :ref:`lightcones-sims`), creating projections and other HEALPix map related utility functions
+(see :ref:`lightcones-sims`), making maps and projections and other HEALPix map related utility functions
 (see :ref:`visualisation`), and building required tables and config (see :ref:`set-up`).
 
 
@@ -81,8 +96,8 @@ Lightcones and simulations
 
 .. _visualisation:
 
-Projections and HEALPix maps
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+Maps and Projections
+^^^^^^^^^^^^^^^^^^^^
 
 .. autosummary::
    :toctree: generated
@@ -91,11 +106,11 @@ Projections and HEALPix maps
    lightcone_maps
    lightcone_map_files
    map_geometry
-   sph_kernels
    lightcone_projections
    beam_plotting
    healpix_map_utils
    mask_halos
+   sph_kernels
    flamingo_lightcones
 
 
