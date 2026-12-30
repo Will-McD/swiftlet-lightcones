@@ -6,9 +6,8 @@ Two kinds of map, both held by :class:`SnapshotLightconeMap`:
 
 - HEALPix maps (:func:`make_healpix_map`), for large areas of the sky. With ``make_all_sky=False`` a partial map holds
   only the pixels the particles reach, so a beam can be mapped at a higher nside (resolution).
-- Gnomonic maps (:func:`make_gnomonic_map`), a gnomonic projection about a beam's axis, for resolutions beyond HEALPix's
-  and for maps of offset beams joined side by side (``join``). A grid filled with particles has at most MAX_SIDE_NPIX
-  pixels a side.
+- Gnomonic maps (:func:`make_gnomonic_map`), a gnomonic projection about a beam's axis, for resolutions beyond HEALPix.
+  A grid filled with particles has at most MAX_SIDE_NPIX pixels a side.
 
 Each particle adds a value, given by a function of its properties, spread over the pixels within its search radius
 with weights summing to one, so the map holds the sum of the values in each pixel. For example::
@@ -453,7 +452,7 @@ def make_healpix_map(
     :param  comm:           MPI communicator: this rank's part of the map, filled with every rank's particles. If
                             None, serial
     :type   comm:           mpi4py.MPI.Comm
-    :param  file_per:       with comm, the files the map is written to: "rank" or "node", see make_empty_maps
+    :param  file_per:       with comm, the files the map is written to: "rank" or "node" (see make_empty_maps)
     :type   file_per:       str
     """
     lightcone_map = make_empty_maps(
@@ -484,7 +483,6 @@ def make_gnomonic_map(
     """
     Returns a gnomonic map of a beam lightcone's particles on a grid in the angles from its axis.
 
-
     IMPORTANT: A lightcone holds only the particles inside its beam, so the pixels near the beam's edge miss the values
     that would be added by the particles just outside the beam.
 
@@ -512,7 +510,7 @@ def make_gnomonic_map(
     :param  comm:           MPI communicator: this rank's part of the map, filled with every rank's particles. If
                             None, serial
     :type   comm:           mpi4py.MPI.Comm
-    :param  file_per:       with comm, the files the map is written to: "rank" or "node", see make_empty_maps
+    :param  file_per:       with comm, the files the map is written to: "rank" or "node" (see make_empty_maps)
     :type   file_per:       str
     """
     if (geometry is None) == (pixel_size_deg is None):
@@ -647,17 +645,18 @@ def make_empty_maps(
     """
     Returns empty maps of the same pixels, {name: map}, to fill from the pieces of a shell with add_pieces.
 
-    Each map is the whole map; or, with nr_regions or max_npix, a list of the regions of a gnomonic map too large to
+    Each map is the whole map or, with nr_regions or max_npix, a list of the regions of a gnomonic map too large to
     fill whole (put together with SnapshotLightconeMap.from_regions); or, with comm, this MPI rank's part of the map.
-    The maps share one tabulated kernel. On MPI ranks, called by every rank::
+    The maps share one tabulated kernel. 
+    On MPI ranks, called by every rank::
 
         maps = make_empty_maps(HealpixGeometry(4096), ["GasMass"], make_all_sky=False, comm=comm)
         pieces = shell_pieces(all_sky, (0.1, 0.2), "PartType0", ["Masses", "SmoothingLengths"], comm=comm)
         add_pieces(maps, pieces, "PartType0", {"GasMass": gas_mass}, comm=comm)
 
     A rank's part is what it writes (write_shell with comm): with file_per "rank", its own file, an equal range of an
-    all-sky map's pixels or a band of a gnomonic map's columns; with "node", its share of its node's file. A partial
-    map's part holds the pixels its particles reach in that range.
+    all-sky map's pixels or a band of a gnomonic map's columns; with "node", its share of its node's file. 
+    A partial HEALPix map part holds the pixels its particles reach in that range.
 
     :param  geometry:       the whole maps' pixels
     :type   geometry:       HealpixGeometry or GnomonicGeometry
@@ -1680,7 +1679,8 @@ def add_pieces(maps, pieces, ptype, value_functions, smooth=True, allow_overlap=
             values[name] = np.asarray(values[name].to_value(units), dtype=float)
             totals[name][0] += nr
             totals[name][1] += float(np.sum(values[name]))
-        _deposit_piece(groups, coordinates, angular_hsml, values, chunk_size)
+        if nr:
+            _deposit_piece(groups, coordinates, angular_hsml, values, chunk_size)
     if first:
         return 0
     _record_shell(groups, ptype, z_range, totals, smooth)

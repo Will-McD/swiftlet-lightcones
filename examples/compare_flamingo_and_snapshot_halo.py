@@ -1,6 +1,6 @@
 #!/bin/env python
 """
-Compare a halo in a FLAMINGO on-the-fly lightcones with the same halo in a lightcone that SWIFTLET builds from the
+Compare a halo from FLAMINGO's on-the-fly lightcones with the same halo in a lightcone that SWIFTLET builds from the
 snapshots.
 
 1.  Find a halo in FLAMINGO's halo lightcone. Find a halo in a shell of a lightcone, with M200c closest to a target
@@ -21,18 +21,17 @@ snapshots.
 
 What differs between the two beams:
     -   FLAMINGO's on-the-fly lightcones store each particle when it crossed the lightcone, SWIFTLET stores where
-        particles are in the snapshot corresponding to the lightcones redshift, so structures differ by how far they
-        moved between the two.
+        particles are in the snapshot corresponding to the lightcones redshift, so structures differ by how far the 
+        particles moved between the two redshifts.
     -   SWIFTLET's observer is at the nearest cell corner. Moving its positions into FLAMINGO's frame makes the
         positions match, but the shell's edges are at distances from the corner, so they can differ by up to half a
-        cell diagonal.
+        cell diagonally.
 
 Notes:
     1.  The FLAMINGO HEALPix maps, halo lightcones and SOAP catalogues are read from the remote cosma server with
         hdfstream, or from local directories if the --local argument is given.
     2.  SnapshotBeam reads the snapshots and SOAP catalogues from the local FLAMINGO directories
-    3.  The halo and map readers come from map_zoom_on_halo.py, and the smoothing and zoom helpers from
-        snapshot_beam_zoom_on_halos.py, in this directory.
+    3.  The halo and map readers come from map_zoom_on_halo.py and snapshot_beam_zoom_on_halos.py examples scripts. 
 """
 
 import argparse
@@ -50,15 +49,6 @@ import cmasher as cmr  # noqa: F401 register "cmr.*" colour maps used
 from matplotlib.colors import LogNorm
 from matplotlib.ticker import NullFormatter
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from snapshot_beam_zoom_on_halos import (
-    bin_particles,
-    comoving_distance_to_redshift,
-    draw_scale_bar,
-    gnomonic_zoom,
-    smooth_weighted_particles,
-)
-from plot_settings import plot_settings
 from swiftlet.flamingo_lightcones import flamingo_shell_redshift_file
 from swiftlet.simulation_suites import Simulation
 from swiftlet.snapshot_cosmology import SnapshotCosmology
@@ -66,6 +56,12 @@ from swiftlet.snapshot_lightcone import SnapshotBeam
 from swiftlet.snapshot_orientation import observer_corner_and_shift
 from swiftlet.snapshot_units import drop_a_from_comoving_property
 from swiftlet.soap_reader import read_soap_selected_rows
+from swiftlet.lightcone_maps import make_healpix_map
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from snapshot_beam_zoom_on_halos import comoving_distance_to_redshift, draw_scale_bar
+from plot_settings import plot_settings
 
 
 # the maps compared: the FLAMINGO map name, the particle type and how SWIFTLET's particles are added to the map
@@ -429,10 +425,47 @@ def find_same_halo(halos, snap_nr, catalogue_index, lightcone_centre):
     return int(same[np.argmin(np.linalg.norm(centres - lightcone_centre, axis=1))])
 
 
-def swiftlet_maps(particles, nside, pixels, distance):
+def gnomonic_zoom(pix_values, selected_pix, nside, centre_vector, zoom_angle, distance):
     """
-    Make the maps of MAPS from the particles SWIFTLET placed, on the selected pixels: gas smoothed with its SPH kernel,
-    dark matter added to the pixel each particle is in, as surface densities at the halo's distance.
+    Gnomonic projection of the selected pixels in a HEALPix map.
+
+    Returns a tuple (image, extent of the image [Mpc]), pixels outside the selected pixels are NaN.
+
+    :param  pix_values:     value of each selected pixel
+    :type   pix_values:     numpy.ndarray
+    :param  selected_pix:   sorted indices of the selected pixels
+    :type   selected_pix:   numpy.ndarray
+    :param  nside:          HEALPix resolution of the map
+    :type   nside:          int
+    :param  centre_vector:  direction to centre the image on
+    :type   centre_vector:  numpy.ndarray, shape (3,)
+    :param  zoom_angle:     angular radius [rad] of the image
+    :type   zoom_angle:     float
+    :param  distance:       comoving distance [Mpc] used to convert the image extent from angles to lengths
+    :type   distance:       float
+    """
+    lon, lat = hp.vec2ang(np.asarray(centre_vector, dtype=float), lonlat=True)
+    resolution = hp.nside2resol(nside)  # [rad]
+    r_npix = int(np.ceil(zoom_angle / resolution))
+
+    def vec2index(x, y, z):
+        # position of each pixel in pix_values, or the last entry (NaN) if it isn't a selected pixel
+        pix = hp.vec2pix(nside, x, y, z)
+        idx = np.clip(np.searchsorted(selected_pix, pix), 0, len(selected_pix) - 1)
+        return np.where(selected_pix[idx] == pix, idx, len(selected_pix))
+
+    gnom = hp.projector.GnomonicProj(
+        rot=[float(lon[0]), float(lat[0])], xsize=2 * r_npix + 1, ysize=2 * r_npix + 1, reso=np.degrees(resolution) * 60
+    )
+    image = gnom.projmap(np.append(np.asarray(pix_values, dtype=np.float64), np.nan), vec2index)
+    return image, np.asarray(gnom.get_extent()) * distance
+
+
+def swiftlet_maps(particles, nside, pixels, distance, kernel=None):
+    """
+    Make the maps of MAPS from the particles SWIFTLET placed in the lightcone. 
+    
+    Each map is a partial HEALPix map, i.e. a map containing only the pixels reached by the lightcones particles.
 
     Returns {map name: value of each selected pixel [Msun / Mpc^2]}.
 
@@ -444,23 +477,31 @@ def swiftlet_maps(particles, nside, pixels, distance):
     :type   pixels:     numpy.ndarray
     :param  distance:   comoving distance [Mpc] of the halo
     :type   distance:   float
+    :param  kernel:     the SPH kernel, e.g. "wendland_c2". If None, the simulation's
+    :type   kernel:     str
     """
+
+    def mass(particle_data, ptype):
+        return particle_data["Masses"]
+    
     pixel_area = hp.nside2pixarea(nside) * distance**2
     maps = {}
     for map_name, settings in MAPS.items():
         data = particles.get(settings["ptype"], {})
+        maps[map_name] = np.zeros(len(pixels))
         if "Coordinates" not in data or len(data["Coordinates"]) == 0:
-            maps[map_name] = np.zeros(len(pixels))
             continue
-        position = data["Coordinates"].to("Mpc")
-        mass = data["Masses"].to_value("Msun")
-        if settings["smoothed"] and "SmoothingLengths" in data:
-            mass_map, _ = smooth_weighted_particles(
-                position, data["SmoothingLengths"].to("Mpc"), mass, np.ones((len(mass), 1)), nside, pixels
-            )
-        else:
-            mass_map = bin_particles(position.value, mass, nside, pixels)
-        maps[map_name] = mass_map / pixel_area
+        smooth = settings["smoothed"] and "SmoothingLengths" in data
+        
+        partial = make_healpix_map(
+            data, settings["ptype"], mass, nside, smooth=smooth, kernel=kernel, make_all_sky=False
+        )
+        
+        # the selected pixels' values: those the particles reached, 0 for the others
+        where = np.clip(np.searchsorted(partial.ipix, pixels), 0, max(len(partial.ipix) - 1, 0))
+        reached = (partial.ipix[where] == pixels) if len(partial.ipix) else np.zeros(len(pixels), dtype=bool)
+        maps[map_name][reached] = partial.map.to_value("Msun")[where[reached]] / pixel_area
+    
     return maps
 
 

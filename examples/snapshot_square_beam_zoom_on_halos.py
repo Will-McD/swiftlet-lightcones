@@ -1,12 +1,11 @@
 #!/bin/env python
 """
-The square beam counterpart of ``snapshot_beam_zoom_on_halos``: zoom on haloes with SnapshotSquareBeam lightcones.
+The square beam counterpart of ``snapshot_beam_zoom_on_halos``, zoom on haloes with SnapshotSquareBeam lightcones.
 """
 
 import argparse
 import os
 import numpy as np
-import healpy as hp
 from pathlib import Path
 from swiftlet.snapshot_cosmology import SnapshotCosmology
 from swiftlet.snapshot_lightcone import SnapshotSquareBeam
@@ -23,117 +22,11 @@ from snapshot_beam_zoom_on_halos import (
     plot_halo_zooms,
     select_halos,
     snapshot_boxsize,
+    zoom_axes,
+    zoom_geometry,
     zoom_margin,
 )
 
-
-def aligned_gnomonic_projector(centre_vector, side_axes, r_npix, resolution):
-    """
-    A gnomonic projector centred on centre_vector, with its image x axis along side_axes[0].
-
-    :param  centre_vector:  unit vector to centre the image on (the square beam's axis)
-    :type   centre_vector:  np.ndarray, shape (3,)
-    :param  side_axes:      the square beam's side_axes, two unit vectors perpendicular to centre_vector
-    :type   side_axes:      tuple
-    :param  r_npix:         number of image pixels from the centre to each edge
-    :type   r_npix:         int
-    :param  resolution:     size [rad] of an image pixel
-    :type   resolution:     float
-    """
-    lon, lat = hp.vec2ang(np.asarray(centre_vector, dtype=float), lonlat=True)
-    u, v = (np.asarray(a, dtype=float) for a in side_axes)
-    step = 1e-3
-
-    def projector(psi):
-        return hp.projector.GnomonicProj(
-            rot=[float(lon[0]), float(lat[0]), psi],
-            xsize=2 * r_npix + 1,
-            ysize=2 * r_npix + 1,
-            reso=np.degrees(resolution) * 60,
-        )
-
-    # the angle of u in the image without a rotation about the centre, then the rotation that puts it along +x
-    x, y = projector(0.0).vec2xy(centre_vector + step * u)
-    angle = float(np.degrees(np.arctan2(y, x)))
-    for psi in (angle, -angle, angle + 180.0, -angle + 180.0):
-        gnom = projector(psi)
-        x, y = gnom.vec2xy(centre_vector + step * u)
-        if x > 0 and abs(y) < 1e-6 * abs(x):
-            _, y_v = gnom.vec2xy(centre_vector + step * v)
-            if y_v >= 0:
-                raise RuntimeError("the projection would show the sky mirrored")
-            return gnom
-    raise RuntimeError("could not align the gnomonic projection with the square beam's sides")
-
-
-def north_up_rotation(beam_vector):
-    """
-    Returns the square_rotation_deg [deg] that turns a square beam so that north is up and east is left, matching
-    healpy.
-
-    The direction is taken from healpy's own gnomonic projection, as snapshot_beam_zoom_on_halos uses it, so the
-    zooms of a square beam are drawn exactly as those of a circular one, also at the poles, where north is undefined.
-
-    :param  beam_vector:    direction of the beam
-    :type   beam_vector:    np.ndarray, shape (3,)
-    """
-    centre = np.asarray(beam_vector, dtype=float) / np.linalg.norm(beam_vector)
-    lon, lat = hp.vec2ang(centre, lonlat=True)
-    gnom = hp.projector.GnomonicProj(rot=[float(lon[0]), float(lat[0])], xsize=3, ysize=3, reso=1.0)
-    right = np.asarray(gnom.xy2vec(1e-3, 0.0), dtype=float).ravel() - centre
-    return SnapshotSquareBeam.rotation_to(centre, right)
-
-
-def square_zoom_pixels(nside, centre_vector, side_axes, half_width):
-    """
-    The HEALPix pixels (ring order, sorted) of a square on the sky, centred on centre_vector.
-
-    :param  nside:          HEALPix resolution of the map
-    :type   nside:          int
-    :param  centre_vector:  unit vector of the centre of the square
-    :type   centre_vector:  np.ndarray, shape (3,)
-    :param  side_axes:      the two unit vectors along the sides of the square
-    :type   side_axes:      tuple
-    :param  half_width:     half the width of the square in the tangent plane, tan(half its angular side length)
-    :type   half_width:     float
-    """
-    u, v = (np.asarray(a, dtype=float) for a in side_axes)
-    corners = [centre_vector + half_width * (su * u + sv * v) for su, sv in ((1, 1), (-1, 1), (-1, -1), (1, -1))]
-    return np.sort(hp.query_polygon(nside, np.array(corners), inclusive=True))
-
-
-def square_gnomonic_zoom(pix_values, selected_pix, nside, centre_vector, side_axes, r_npix, distance):
-    """
-    Gnomonic projection of the selected pixels in a HEALPix map, with the image axes along the square beam's sides.
-
-    Returns a tuple of (image, extent of the image [Mpc] at the given comoving distance): x is along side_axes[0] and
-    y along -side_axes[1], the sky as the observer sees it. Pixels outside the selected pixels are NaN.
-
-    :param  pix_values:     value of each selected pixel
-    :type   pix_values:     np.ndarray
-    :param  selected_pix:   sorted indices of the selected pixels
-    :type   selected_pix:   np.ndarray
-    :param  nside:          HEALPix resolution of the map
-    :type   nside:          int
-    :param  centre_vector:  direction to centre the image on (the square beam's axis)
-    :type   centre_vector:  np.ndarray, shape (3,)
-    :param  side_axes:      the square beam's side_axes
-    :type   side_axes:      tuple
-    :param  r_npix:         number of image pixels from the centre to each edge
-    :type   r_npix:         int
-    :param  distance:       comoving distance [Mpc] used to convert the image extent from angles to lengths
-    :type   distance:       float
-    """
-
-    def vec2index(x, y, z):
-        # position of each pixel in pix_values, or the last entry (NaN) if it isn't a selected pixel
-        pix = hp.vec2pix(nside, x, y, z)
-        idx = np.clip(np.searchsorted(selected_pix, pix), 0, len(selected_pix) - 1)
-        return np.where(selected_pix[idx] == pix, idx, len(selected_pix))
-
-    gnom = aligned_gnomonic_projector(centre_vector, side_axes, r_npix, hp.nside2resol(nside))
-    image = gnom.projmap(np.append(np.asarray(pix_values, dtype=np.float64), np.nan), vec2index)
-    return image, np.asarray(gnom.get_extent()) * distance
 
 
 if __name__ == "__main__":
@@ -159,15 +52,16 @@ if __name__ == "__main__":
         "--pixel_size",
         type=float,
         default=0.01,
-        help="size [cMpc] of the HEALPix pixels at the halo, which sets the nside of each map",
+        help="size [cMpc] of the pixels at the halo",
     )
+    parser.add_argument("--kernel", default=None, help="SPH kernel, e.g. wendland_c2 (default: the simulation's)")
     parser.add_argument(
         "--output_dir", default="./example_outputs/snapshot_square_beam_zoom_on_halos", help="output directory"
     )
     args = parser.parse_args()
     plot_settings()
 
-    # the simulation: its paths, output redshifts, cosmology and box, read locally on COSMA
+    # the simulation, its paths, output redshifts, cosmology and box, read locally on COSMA
     simulation = Simulation.from_label(args.box_res, args.sim_name)
     soap_format = simulation.soap_format
     if args.soap_dir is not None:
@@ -218,26 +112,24 @@ if __name__ == "__main__":
             comoving_distance_to_redshift(cosmo, np.array([distance - depth, distance + depth]))
         )
 
-        # the maps' pixels, about pixel_size across at the halo, and the image: r_npix pixels from its centre to each
-        # edge, zoom_r200c R200c across at the halo
-        nside = int(2 ** np.round(np.log2(hp.nside2resol(1) * distance / args.pixel_size)))
-        resolution = hp.nside2resol(nside)  # [rad]
-        r_npix = int(np.ceil(zoom_r200c * halo["R200c"] / distance / resolution))
-        half_width = (r_npix + 0.5) * resolution  # [rad] in the tangent plane, to the edge of the image
-
-        # the square beam: the image's square and the smoothing margin, its sides the image's axes
-        ang_side_length_deg = float(2.0 * np.degrees(np.arctan(SMOOTHING_MARGIN * half_width)))
+        # the square beam, its sides along the image (its first side axis to the right) and reaching the smoothing
+        # margin beyond the zoom, zoom_r200c R200c from the halo to each side
+        right, up = zoom_axes(beam_vector)
+        zoom_angle = zoom_r200c * halo["R200c"] / distance
+        ang_side_length_deg = float(2.0 * np.degrees(np.arctan(SMOOTHING_MARGIN * np.tan(zoom_angle))))
         square_beam = SnapshotSquareBeam(
             simulation=simulation,
             beam_vector=beam_vector,
             ang_side_length_deg=ang_side_length_deg,
-            square_rotation_deg=north_up_rotation(beam_vector),
+            square_rotation_deg=SnapshotSquareBeam.rotation_to(beam_vector, right),
             orientation_seed=0,
             orientation_lock=None,
             verbose=1,
         )
-        side_axes = square_beam.side_axes
-        beam_pix = square_zoom_pixels(nside, square_beam.beam_vec, side_axes, half_width)
+        # the zoom's pixels along the beam's sides, its side axes are right-handed with its axis, so its second side
+        # axis is down, and the image's y axis is up, -side_axes[1]
+        u, v = square_beam.side_axes
+        geometry = zoom_geometry(square_beam.beam_vec, zoom_angle, args.pixel_size / distance, side_axes=(u, -v))
 
         print(
             f"\nhalo {halo['HaloCatalogueIndex']} of snapshot {snap_nr}: "
@@ -247,7 +139,7 @@ if __name__ == "__main__":
             f"\n\tsquare beam along ({', '.join(f'{x:.4f}' for x in beam_vector)}), "
             f"{ang_side_length_deg:.3f} deg side, turned {square_beam.square_rotation_deg:.1f} deg, "
             f"{beam_redshift_range[0]:.4f} < z <= {beam_redshift_range[1]:.4f}, "
-            f"nside {nside}"
+            f"maps of {geometry.shape[0]} x {geometry.shape[1]} pixels"
         )
 
         beam_particles = {}
@@ -263,15 +155,9 @@ if __name__ == "__main__":
         if not np.allclose(beam_centre, offset, atol=1e-4):
             raise RuntimeError(f"halo placed at {beam_centre} in the square beam, expected {offset}")
 
-        maps = halo_maps(beam_particles, nside, beam_pix, distance)
+        zooms.append(halo_maps(beam_particles["PartType0"], geometry, distance, kernel=args.kernel))
         del beam_particles
 
-        zooms.append(
-            {
-                name: square_gnomonic_zoom(values, beam_pix, nside, square_beam.beam_vec, side_axes, r_npix, distance)
-                for name, values in maps.items()
-            }
-        )
         halos.append(
             {
                 "R200c": halo["R200c"],

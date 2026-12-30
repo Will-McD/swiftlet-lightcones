@@ -208,3 +208,69 @@ Here we will place gas particles (``PartType0``), along with their masses and te
 Building a particle lightcone can be very computationally expensive, it is suggested that you build particle lightcones
 in thin redshift shells or by one snapshot file at a time to limit the peak memory used, see
 :ref:`placing-files-one-at-a-time`.
+
+
+.. _map-part-lightcone:
+
+Mapping the beam
+----------------
+
+The gas particles within the pencil beam can be mapped (i.e. projected) on the sky as either a ``gnomonic`` projcetion 
+or a ``HEALPix`` map (all-sky or partial) using SWIFTLET's map making tools (see :doc:`user_guide/maps`). Here we will 
+use :func:`make_gnomonic_map <swiftlet.lightcone_maps.make_gnomonic_map>` to visualise the gas surface denisty of a 
+cross-section through the pencil beam as a gnomonic map: a uniform grid of pixels with a side length of 0.01 degree.
+
+
+.. code-block:: python
+
+    import matplotlib.pyplot as plt
+    from matplotlib.colors import LogNorm
+    from swiftlet.lightcone_maps import make_gnomonic_map
+
+
+    def gas_mass(particle_data, ptype):
+        return particle_data["Masses"]
+
+    mass_map = make_gnomonic_map(beam_particles, "PartType0", gas_mass, pixel_size_deg=0.01)
+    grid = mass_map.geometry  # 500 x 500 pixels, just covering the beam
+
+
+The gas surface density map can then be easily visualised
+
+.. skip: next "the fake simulation the documentation is tested with has too few particles in this beam to plot"
+
+.. code-block:: python
+
+    # the surface density as per steradian
+    sigma = mass_map.per_steradian.to("Msun/deg**2").value
+
+    # make pixels outside the circular beam blank, i.e. set to Nan
+    m = np.where(grid.in_beam & (mass_map.values > 0), sigma, np.nan)
+
+    extent = np.rad2deg([grid.x_edges[0], grid.x_edges[-1], grid.y_edges[0], grid.y_edges[-1]])
+    fig, ax = plt.subplots(1, 1, figsize=(5, 4), constrained_layout=True)
+    label = r"$\Sigma_{\rm gas}$ [M$_\odot$ deg$^{-2}$]"
+
+    image = ax.imshow(m.T, origin="lower", extent=extent, norm=LogNorm())  # values are indexed (x, y)
+    fig.colorbar(image, ax=ax, label=label)
+    ax.set_xlabel("x [deg]")
+    ax.set_ylabel("y [deg]")
+    fig.savefig("quickstart_beam_map.png")
+
+
+In this example the map is smoothed, so each gas particle's value (``Masses`` in this case) is distributed across all 
+pixels the particles SPH kernel reaches, the value added to each pixel is weighted by the shape of the kernel. Without 
+smoothing whole particles are added to the pixel whose centre is the closest in angular offset from the particle.  
+
+.. note::
+    With SWIFTLET's map making tools particles values can be smoothed if the particles smoothing lengths are provided 
+    (i.e. the particles have the property: ``SmoothingLengths``). 
+    This smoothing is done following the same method as 
+    used when creating FLAMINGO's smoothed HEALPix maps (see Appendix A of 
+    :ref:`Schaye et al. 2024 <flamingo paper url>` and Appendix A :ref:`McDonald et al. 2026 <xray-shear paper>` ) and
+    the SPH kernel used is read from the simlulations ``HydroScheme`` metadata,  unless another kernel is specified. 
+
+
+See :doc:`user_guide/maps` for further information on: creatig HEALPix maps from snapshot lightcones, partial HEALPix 
+maps of beams at a high nside (resolution), maps too large to hold whole, writing mpas as .hdf5 files, and making maps 
+with MPI.

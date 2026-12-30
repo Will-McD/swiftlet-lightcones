@@ -66,7 +66,21 @@ Lightcones from snapshots
 
    * - ``snapshot_smoothed_map.py`` / ``.sh``
      - makes an all-sky HEALPix map of the smoothed gas mass for :math:`0.05 < z < 0.1` from snapshot lightcones of
-       COLIBRE L400_m7 and FLAMINGO L1_m9, with MPI
+       COLIBRE L400_m7 and FLAMINGO L1_m9, with MPI (:mod:`swiftlet.lightcone_maps`)
+
+   * - ``snapshot_beam_map_in_files.py`` / ``.sh``
+     - builds gnomonic maps from discrete redshift shells from a square beam lightcone that is split in to smaller 
+       sub-regions that are each written to their own file and linked via a virtual file 
+       (:mod:`swiftlet.lightcone_map_files`)
+
+   * - ``snapshot_partial_healpix_map.py`` / ``.sh``
+     - maps two beams side-by-side as seperate partial HEALPix maps (at nside 8192) then joins them together before 
+       writing a .hdf5 file of the map and plotting it.  
+
+   * - ``snapshot_shell_maps_mpi.py`` / ``.sh``
+     - makes the maps of lightcone shells with MPI, where each rank fills and writes its own part of each map. 
+       Specifically, for an all-sky HEALPix map from an all-sly lightcone and both a partial HEALPic map and gnomoinc 
+       map for a square beam lightcone.  
 
    * - ``compare_flamingo_and_snapshot_halo.py`` / ``.sh``
      - finds the same halo in FLAMINGO L2p8_m9's on-the-fly halo lightcone and in a

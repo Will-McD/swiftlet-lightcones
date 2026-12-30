@@ -3,20 +3,19 @@
 An example script the same as ``map_zoom_on_halo`` but for haloes from the snapshots using lightcones built
 with SnapshotBeam.
 
-For the fiducial L1_m9 FLAMINGO simulation select haloes using the following criteria:
+For the fiducial L1_m9 FLAMINGO simulation:
 
-    1.  Find haloes with M200c close to 10^14 Msun in the SOAP catalogues of the snapshots covering 0.1 < z < 0.2.
-    2.  Keep the haloes if the zoomed region around them is inside the zero'th snapshot box, at distances SnapshotBeam
-        fills from the halo's own snapshot,  then select n_halos from the remaining candidates.
+    1.  Find haloes with M200c close to 10^14 Msun with redshifts 0.1 < z < 0.2.
+    2.  Keep haloes if the zoomed in region around the them is within 1 snapshot box side length of the obsercer.
     3.  For each candidate halo, build a beam pointing at it, through a slab around the halo, and make smaller maps of
         its particles around the halo:
-            - SmoothedGasMass:  gas mass smoothed with the SPH kernel, as the lightcone's maps.
+            - SmoothedGasMass:  gas mass, smoothed with the SPH kernel.
             - GasTemperature:   mass weighted temperature of the gas, smoothed with the SPH kernel.
     4.  Plot a row of the zooms for each halo. The masses are shown as the projected mass per comoving area at the
         distance of the halo.
 
 Notes
-    1.  The haloes are chosen so that the region around each one is inside the box tile (0, 0, 0), which is not
+    1. The haloes are chosen so that the region around each one is inside the box tile (0, 0, 0), which is not
         re-oriented, so each halo is placed at its own position relative to the centre of the box; this is checked.
     2. SnapshotBeam reads the snapshots and SOAP catalogues from the local FLAMINGO directories, so this needs to run
         on COSMA.
@@ -28,8 +27,6 @@ import h5py
 import numpy as np
 import unyt
 import healpy as hp
-import lightcone_io.smoothed_map as smoothed_map
-import lightcone_io.kernel as kernel
 import matplotlib.pyplot as plt
 import matplotlib.patheffects as pe
 import matplotlib as mpl
@@ -41,10 +38,11 @@ from swiftlet.snapshot_cosmology import SnapshotCosmology
 from swiftlet.snapshot_lightcone import SnapshotBeam
 from swiftlet.soap_reader import select_soap_rows
 from swiftlet.simulation_suites import Simulation
+from swiftlet.lightcone_maps import SnapshotLightconeMap, add_pieces
+from swiftlet.map_geometry import GnomonicGeometry
 from plot_settings import plot_settings, cmap_MCG
 
-# maps of each halo: the particle type, properties and how each particle is added to the map, the colour map and
-# the colour bar label
+# maps of each halo:
 MAPS = {
     "SmoothedGasMass": {
         "ptype": "PartType0",
@@ -63,7 +61,7 @@ MAPS = {
 }
 
 # particle properties to read for each particle type
-PROPERTIES = {"PartType0": ["Masses", "Temperatures"]}
+PROPERTIES = {"PartType0": ["Masses", "Temperatures", "SmoothingLengths"]}
 
 # the beam reaches this much further than the zoom, on every side, for the particles smoothed into its edge
 SMOOTHING_MARGIN = 1.2
@@ -109,7 +107,6 @@ def comoving_distance_to_redshift(cosmo, distance, z_max=3.0, n_grid=20000):
     r_grid = cosmo.comoving_distance(z_grid).to_value("Mpc")
     return np.interp(distance, r_grid, z_grid)
 
-
 def snapshot_boxsize(simulation):
     """
     Sidelength of the snapshot box of a simulation, from the header of its redshift 0 snapshot.
@@ -123,31 +120,6 @@ def snapshot_boxsize(simulation):
         boxsize = np.ravel(snapshot["Header"].attrs["BoxSize"])[0]
         length_cgs = float(np.ravel(snapshot["Units"].attrs["Unit length in cgs (U_L)"])[0])
     return unyt.unyt_quantity(boxsize * length_cgs, "cm").to_value("Mpc")
-
-
-def bin_particles(part_pos, part_val, nside, selected_pix):
-    """
-    Add the particles to the pixels they are in, assuming a HEALPix map that is ring ordered.
-
-    Returns the value of each selected pixel.
-
-    :param  part_pos:       comoving positions of the particles relative to the observer, shape (N, 3)
-    :type   part_pos:       np.ndarray
-    :param  part_val:       value of each particle to add to the map, e.g. masses
-    :type   part_val:       np.ndarray
-    :param  nside:          HEALPix resolution of the map
-    :type   nside:          int
-    :param  selected_pix:   sorted indices of the selected pixels
-    :type   selected_pix:   np.ndarray
-    """
-
-    map_values = np.zeros(len(selected_pix))
-    pix = hp.vec2pix(nside, part_pos[:, 0], part_pos[:, 1], part_pos[:, 2])
-    idx = np.clip(np.searchsorted(selected_pix, pix), 0, len(selected_pix) - 1)
-    keep = selected_pix[idx] == pix
-    np.add.at(map_values, idx[keep], part_val[keep])
-    return map_values
-
 
 def find_candidate_halos(soap_format, simulation, z_max, log_mass_range, z_min=0.0):
     """
@@ -207,7 +179,6 @@ def find_candidate_halos(soap_format, simulation, z_max, log_mass_range, z_min=0
     if not found:
         raise FileNotFoundError(f"no SOAP catalogues found ({soap_format}) of the snapshots at z < {z_max}")
     return {name: np.concatenate([halos[name] for halos in found]) for name in found[0]}
-
 
 def select_halos(candidates, box_centre, cosmo, simulation, z_max, margin, n_halos, target_log_mass, z_min=0.0):
     """
@@ -272,138 +243,96 @@ def select_halos(candidates, box_centre, cosmo, simulation, z_max, margin, n_hal
             chosen.append(idx)
     return np.array(chosen)
 
-
-def smooth_weighted_particles(part_pos, part_hsml, part_weight, part_values, nside, selected_pix):
+def zoom_axes(centre_vector):
     """
-    Smooth the particles onto the selected pixels of a HEALPix map (ring order) with their SPH kernel, as
-    lightcone_io.smoothed_map.make_sky_map does, for the weight and the weighted values of the particles at once.
+    Returns the unit vectors for an image of the sky centred on a direction with north as up and east as left, the same 
+    as healpy. 
 
-    Returns a tuple of (smoothed weight of each pixel, smoothed weight * value of each pixel, shape (npix, nvalues)).
-
-    :param  part_pos:       comoving positions of the particles relative to the observer
-    :type   part_pos:       unyt.unyt_array, shape (N, 3)
-    :param  part_hsml:      comoving smoothing lengths of the particles
-    :type   part_hsml:      unyt.unyt_array
-    :param  part_weight:    weight of each particle, e.g. masses
-    :type   part_weight:    np.ndarray
-    :param  part_values:    values of each particle to weight, shape (N, nvalues)
-    :type   part_values:    np.ndarray
-    :param  nside:          HEALPix resolution of the map
-    :type   nside:          int
-    :param  selected_pix:   sorted indices of the selected pixels
-    :type   selected_pix:   np.ndarray
+    :param  centre_vector:  direction of the centre of the image
+    :type   centre_vector:  numpy.ndarray, shape (3,)
     """
-    part_weighted = part_weight[:, None] * part_values
-    max_pixrad = hp.pixelfunc.max_pixrad(nside)
-    ang_hsml = np.asarray(smoothed_map.find_angular_smoothing_length(part_pos, part_hsml))
-    pos = np.asarray(part_pos.value)
+    centre = np.asarray(centre_vector, dtype=float) / np.linalg.norm(centre_vector)
+    lon, lat = hp.vec2ang(centre, lonlat=True)
+    gnom = hp.projector.GnomonicProj(rot=[float(lon[0]), float(lat[0])], xsize=3, ysize=3, reso=1.0)
 
-    # particles smaller than a pixel update only the pixel they are in
-    single_pixel = ang_hsml * kernel.kernel_gamma < max_pixrad
-    weight_map = bin_particles(pos[single_pixel], part_weight[single_pixel], nside, selected_pix)
-    weighted_map = np.stack(
-        [
-            bin_particles(pos[single_pixel], part_weighted[single_pixel, i], nside, selected_pix)
-            for i in range(part_values.shape[1])
-        ],
-        axis=1,
-    )
+    right = np.asarray(gnom.xy2vec(1e-3, 0.0), dtype=float).ravel() - centre
+    right -= (right @ centre) * centre
+    right /= np.linalg.norm(right)
 
-    # particles larger than a pixel are smoothed over the pixels within their kernel
-    for part_nr in np.flatnonzero(~single_pixel):
-        pix, kernel_weight = smoothed_map.explode_particle(nside, pos[part_nr], 1.0, ang_hsml[part_nr])
-        idx = np.clip(np.searchsorted(selected_pix, pix), 0, len(selected_pix) - 1)
-        keep = selected_pix[idx] == pix
-        weight_map[idx[keep]] += part_weight[part_nr] * kernel_weight[keep]
-        weighted_map[idx[keep]] += part_weighted[part_nr] * kernel_weight[keep, None]
-    return weight_map, weighted_map
+    return right, np.cross(right, centre)  # up: north, as right, up and the line of sight are left-handed
 
-
-def gnomonic_zoom(pix_values, selected_pix, nside, centre_vector, zoom_angle, distance):
+def zoom_geometry(centre_vector, half_width, pixel_size, side_axes=None):
     """
-    Gnomonic projection of the selected pixels in a HEALPix map.
+    Returns the pixels of a zoom (a gnomonic grid).
 
-    Returns a tuple of (image, extent of the image [Mpc] at the given comoving distance).
-    Pixels outside the selected pixels are NaN.
-
-    :param  pix_values:     value of each selected pixel
-    :type   pix_values:     np.ndarray
-    :param  selected_pix:   sorted indices of the selected pixels
-    :type   selected_pix:   np.ndarray
-    :param  nside:          HEALPix resolution of the map
-    :type   nside:          int
-    :param  centre_vector:  direction to centre the image on
-    :type   centre_vector:  np.ndarray, shape (3,)
-    :param  zoom_angle:     angular radius [rad] of the image
-    :type   zoom_angle:     float
-    :param  distance:       comoving distance [Mpc] used to convert the image extent from angles to lengths
-    :type   distance:       float
+    :param  centre_vector:  direction of the centre of the zoom (the beam's axis)
+    :type   centre_vector:  numpy.ndarray, shape (3,)
+    :param  half_width:     angle [rad] from the centre to the edges of the zoom
+    :type   half_width:     float
+    :param  pixel_size:     width [rad] of the pixels
+    :type   pixel_size:     float
+    :param  side_axes:      the right and up directions. If None, those of zoom_axes
+    :type   side_axes:      tuple
     """
-    lon, lat = hp.vec2ang(np.asarray(centre_vector, dtype=float), lonlat=True)
-    resolution = hp.nside2resol(nside)  # [rad]
-    r_npix = int(np.ceil(zoom_angle / resolution))
-
-    def vec2index(x, y, z):
-        # position of each pixel in pix_values, or the last entry (NaN) if it isn't a selected pixel
-        pix = hp.vec2pix(nside, x, y, z)
-        idx = np.clip(np.searchsorted(selected_pix, pix), 0, len(selected_pix) - 1)
-        return np.where(selected_pix[idx] == pix, idx, len(selected_pix))
-
-    gnom = hp.projector.GnomonicProj(
-        rot=[float(lon[0]), float(lat[0])], xsize=2 * r_npix + 1, ysize=2 * r_npix + 1, reso=np.degrees(resolution) * 60
-    )
-    image = gnom.projmap(np.append(np.asarray(pix_values, dtype=np.float64), np.nan), vec2index)
-    return image, np.asarray(gnom.get_extent()) * distance
-
+    side_axes = zoom_axes(centre_vector) if side_axes is None else side_axes
+    return GnomonicGeometry(centre_vector, np.degrees(half_width), np.degrees(pixel_size), side_axes=side_axes)
 
 def rescale_temperature_to_lightcone_redshift(Temp_snap, z_snap, z_lc):
     """
-    Approximate the gas temperature at the lightcone redshift (z_lc)
-    given the particle's actual temperature at its snapshot redshift (z_snap).
+    Approximate the gas temperature at the lightcone redshift (z_lc) given the particle's actual temperature at its 
+    snapshot redshift (z_snap).
 
-    Assume purely adiabatic evolution over the gap between the
-    snapshot and lightcone redshift.
+    Assume purely adiabatic evolution over the gap between the snapshot and lightcone redshift.
     """
     return Temp_snap * ((1.0 + z_lc) / (1.0 + z_snap)) ** 2
 
 
-def halo_maps(beam_particles, nside, beam_pix, distance):
+def halo_maps(beam_particles, geometry, distance, kernel=None):
     """
-    Make the maps of MAPS from the particles of a beam, for the selected pixels around a halo.
+    Make the maps of MAPS from the particles of a beam that are around the selected haloes.
 
-    Returns {map name: value of each selected pixel}.
+    Returns {map name: (image, extent of the image [cMpc])}, the image indexed (row, column) for imshow (origin="lower")
 
     :param  beam_particles: particles placed in the beam, per particle type
     :type   beam_particles: dict
-    :param  nside:          HEALPix resolution of the maps
-    :type   nside:          int
-    :param  beam_pix:       sorted indices of the selected pixels
-    :type   beam_pix:       np.ndarray
+    :param  geometry:       the zoom's pixels (see zoom_geometry)
+    :type   geometry:       swiftlet.map_geometry.GnomonicGeometry
     :param  distance:       comoving distance [Mpc] of the halo, for the surface densities
     :type   distance:       float
+    :param  kernel:         the SPH kernel, e.g. "wendland_c2". If None, the simulation's
+    :type   kernel:         str
     """
-    gas = beam_particles["PartType0"]
-    gas_pos = gas["Coordinates"].to("Mpc")
-    gas_mass = gas["Masses"].to_value("Msun")
-    gas_temperature = gas["Temperatures"].to_value("K")
+    def gas_mass(particle_data, ptype):
+        return particle_data["Masses"]
 
-    gas_weight, gas_weighted = smooth_weighted_particles(
-        gas_pos, gas["SmoothingLengths"].to("Mpc"), gas_mass, np.stack([gas_temperature], axis=1), nside, beam_pix
-    )
+    def gas_mass_temperature(particle_data, ptype):
+        return particle_data["Masses"] * particle_data["Temperatures"]
+
+    # the gas mass and mass times temperature, smoothed with the SPH kernel, filled from one pass over the particles
+    maps = {name: SnapshotLightconeMap(geometry=geometry, kernel=kernel) for name in ("mass", "mass_temperature")}
+
+    add_pieces(maps, [beam_particles], "PartType0", {"mass": gas_mass, "mass_temperature": gas_mass_temperature})
+    mass = maps["mass"].map.to_value("Msun")
+
     with np.errstate(invalid="ignore", divide="ignore"):
-        mean_values = gas_weighted / gas_weight[:, None]
+        temperature = maps["mass_temperature"].map.to_value("Msun*K") / mass
+ 
 
-    gas_surface_density = gas_weight / (hp.nside2pixarea(nside) * distance**2)
-    return {
-        "SmoothedGasMass": gas_surface_density,
-        "GasTemperature": np.where(gas_weight > 0, mean_values[:, 0], np.nan),
+    pixel_area = geometry.pixel_area * distance**2  # [cMpc^2] at the halo
+    images = {
+        "SmoothedGasMass": mass / pixel_area,
+        "GasTemperature": np.where(mass > 0, temperature, np.nan),
     }
+    
+    # the extent of the image in the tangent plane at the halo's distance from the observer
+    extent = distance * np.tan([geometry.x_edges[0], geometry.x_edges[-1], geometry.y_edges[0], geometry.y_edges[-1]])
+    return {name: (image.T, extent) for name, image in images.items()}
 
 
 def draw_scale_bar(ax, extent, distance, fraction=0.25, colour="white"):
     """
-    Draw an angular scale bar in the bottom left of a zoom, with a round length in arcmin of
-    the given fraction of the image width.
+    Draw an angular scale bar in the bottom left of a zoom, with a round length in arcmin of the given fraction of the 
+    image width.
 
     :param  ax:         axes of the zoom
     :type   ax:         matplotlib.axes._axes.Axes
@@ -531,8 +460,9 @@ if __name__ == "__main__":
         "--pixel_size",
         type=float,
         default=0.02,
-        help="size [cMpc] of pixels at the halo, used to set the nside of each map",
-    )
+        help="size [cMpc] of the pixels at the halo",
+       )
+    parser.add_argument("--kernel", default=None, help="SPH kernel, e.g. wendland_c2 (default: the simulation's)")
     parser.add_argument(
         "--output_dir", default="./example_outputs/snapshot_beam_zoom_on_halos", help="output directory"
     )
@@ -570,7 +500,7 @@ if __name__ == "__main__":
     zoom_r200c = 4.0
     depth_r200c = 4.0
 
-    # resolution of the maps: nside of the pixels about pixel_size [cMpc] across at the halo
+    # resolution of the maps pixels (pixel_size) [cMpc] across the halo
     pixel_size = args.pixel_size
 
     # Find haloes near 10^14 Msun in the snapshots
@@ -603,33 +533,32 @@ if __name__ == "__main__":
         beam_redshift_range = tuple(
             comoving_distance_to_redshift(cosmo, np.array([distance - depth, distance + depth]))
         )
-        nside = int(
-            2 ** np.round(np.log2(hp.nside2resol(1) * distance / pixel_size))
-        )  # get 'nside' of zoomed region from pixel resolution
-        beam_pix = np.sort(
-            hp.query_disc(nside, beam_vector, zoom_angle, inclusive=True)
-        )  # find pixels within the zoomed region.
+        
+        # the zoom's pixels: a square zoom_angle from the halo to each side, pixels pixel_size across at the halo
+        geometry = zoom_geometry(beam_vector, zoom_angle, pixel_size / distance)
+        
+        # the beam reaches the zoom's corners, and further, for the particles smoothed into its edges
+        ang_radius_deg = np.degrees(SMOOTHING_MARGIN * np.sqrt(2.0) * zoom_angle)
 
         # give update on each selected candidate:
-        # show catalogue info
         print(
             (
                 f"\nhalo {halo['HaloCatalogueIndex']} of snapshot {snap_nr}:"
                 f"\tM200c {halo['M200c']:.4e} Msun, R200c {halo['R200c']:.3f} cMpc"
             )
         )
-        # SOAP info
+        # update with SOAP info:
         print(
             (
                 f"\n\tSOAP centre ({', '.join(f'{x:.2f}' for x in halo['SOAPCentre'])}) cMpc, "
                 f"relative to the box centre ({', '.join(f'{x:.2f}' for x in offset)}) cMpc"
             )
         )
-        # Beam info: vector, redshift range, angular size
+        # update with beam info: vector, redshift range, angular size
         beam_str = (
             f"\n\tbeam vector ({', '.join(f'{x:.4f}' for x in beam_vector)})"
             f"\n\tbeam {beam_redshift_range[0]:.4f} < z <= {beam_redshift_range[1]:.4f}"
-            f", {np.degrees(SMOOTHING_MARGIN * zoom_angle):.3f} deg radius, nside {nside}"  # angular size
+            f", {ang_radius_deg:.3f} deg radius, maps of {geometry.shape[0]} x {geometry.shape[1]} pixels"
         )
         print(beam_str)
 
@@ -637,7 +566,7 @@ if __name__ == "__main__":
         snap_beam = SnapshotBeam(
             simulation=simulation,
             beam_vector=beam_vector,
-            ang_radius_deg=np.degrees(SMOOTHING_MARGIN * zoom_angle),  # wider, for the particles smoothed into the edge
+            ang_radius_deg=ang_radius_deg,  
             orientation_seed=0,
             orientation_lock=None,
             verbose=1,
@@ -657,16 +586,8 @@ if __name__ == "__main__":
             raise RuntimeError(f"halo placed at {beam_centre} in the SnapshotBeam, expected {offset}")
 
         # create the maps for each halo property
-        maps = halo_maps(beam_particles, nside, beam_pix, distance)
+        zooms.append(halo_maps(beam_particles["PartType0"], geometry, distance, kernel=args.kernel))
         del beam_particles  # no longer need particle data
-
-        # store the maps to plotting
-        zooms.append(
-            {
-                name: gnomonic_zoom(values, beam_pix, nside, beam_vector, zoom_angle, distance)
-                for name, values in maps.items()
-            }
-        )
 
         # store halo info for plotting
         halos.append(

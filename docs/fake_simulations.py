@@ -180,6 +180,8 @@ def write_snapshot(snapshot_format, snap_nr, redshift, boxsize, rng):
         file_cells = np.flatnonzero(cell_file == file_nr)
         with h5py.File(snapshot_format.format(snap_nr=snap_nr, file_nr=file_nr), "w") as f:
             write_metadata(f, redshift, boxsize)
+            # the SPH kernel, which maps read from the snapshots
+            f.create_group("HydroScheme").attrs["Kernel function"] = np.bytes_("Wendland C2")
             npart_file = np.zeros(7, dtype=np.int64)
             npart_total = np.zeros(7, dtype=np.int64)
 

@@ -31,6 +31,9 @@ Maps that are too large to hold in memory whole or require more particles than c
 written directly from the SnapshotLightcone one snapshotfile file at a time. ``write_shell_from_pieces`` fills and
 writes maps from a lightcone particles as they are read from the snapshot files piece-by-piece
 (by SnapshotLightcone.iter_file_pieces) so neither the particles nor maps are read in whole.
+
+On MPI ranks (``comm=``), each rank writes its own part of each map as its own file of the shell, or with
+``file_per="node"`` the ranks of each node write one file together.
 """
 
 import copy
